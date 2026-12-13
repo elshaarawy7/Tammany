@@ -1,0 +1,12 @@
+import 'package:dartz/dartz.dart';
+import 'package:tamenny/core/error/fuiler.dart';
+import 'package:tamenny/feat/auth/domain/entity/regester_enity.dart';
+
+abstract class AuthRepo {
+  Future<Either<Failure, RegisterEntity>> register({
+    required String fullName,
+    required String email,
+    required String password,
+    required bool acceptTerms,
+  }) ;
+}
