@@ -1,9 +1,12 @@
 # First Aid and Medical Guidance System - Backend
 
-FastAPI backend for the graduation project. This repository currently holds the
-project foundation and UC1 (register, login, current user). Chatbot, AI, location
-and first-aid endpoints will be added by the rest of the backend team as routers
-under `app/routers/`.
+FastAPI backend for user authentication and profile management. It covers
+register, login, current user, and profile update.
+
+## Live API
+
+- Base URL: `https://first-aid-medical-backend-production.up.railway.app`
+- Swagger UI: `https://first-aid-medical-backend-production.up.railway.app/docs`
 
 ## Requirements
 
@@ -69,6 +72,8 @@ Register request:
 Rules: `fullName` is trimmed and must be 2-120 characters, `email` must be valid
 and is stored lowercased, `password` needs at least 8 characters and at most 72
 UTF-8 bytes (the bcrypt limit). Login takes only `email` and `password`.
+Profile update accepts `fullName` and/or `email` with the same rules; sending
+neither field returns `422`.
 
 Register and login return the same body:
 
@@ -103,7 +108,7 @@ Every error uses the same JSON body:
 
 | Status | `errorType`           | Cause                                                 |
 | ------ | --------------------- | ----------------------------------------------------- |
-| 409    | `EMAIL_EXISTS`        | Registering with an email that is already registered  |
+| 409    | `EMAIL_EXISTS`        | Email already used on register or profile update      |
 | 401    | `INVALID_CREDENTIALS` | Wrong email or password on login                      |
 | 401    | `SESSION_EXPIRED`     | Missing, malformed, forged or expired token           |
 | 422    | `VALIDATION_ERROR`    | Invalid request body; `errorMessage` lists the fields |
@@ -158,12 +163,14 @@ All values live in `.env` (see `.env.example`).
 ## Project layout
 
 ```
+.env.example            Example environment variables
+requirements.txt        Python dependencies
 app/
   main.py               FastAPI app, lifespan, CORS, exception handlers
   core/
     config.py           Settings loaded from .env
     security.py         bcrypt hashing, JWT, verifyUserSession
-    error_handler.py    ApiError and the standardized error responses
+    error_handler.py    ApiError and shared error responses
   db/
     database.py         Engine, SessionLocal, Base, init_db, get_db
     user_repository.py  Queries on the users table
@@ -173,6 +180,8 @@ app/
     auth.py             Request and response models
   routers/
     auth.py             /api/v1/auth endpoints
+    users.py            /api/v1/users endpoints
 tests/
   test_auth.py
+  test_users.py
 ```
