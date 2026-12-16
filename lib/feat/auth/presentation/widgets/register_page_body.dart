@@ -1,9 +1,15 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:fluttertoast/fluttertoast.dart';
 import 'package:gap/gap.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tamenny/core/router/auth_router.dart';
 import 'package:tamenny/core/theme/app_color.dart';
 import 'package:tamenny/core/theme/app_fonts.dart';
 import 'package:tamenny/core/utils/validators.dart';
 import 'package:tamenny/core/widgets/custom_batton.dart';
+import 'package:tamenny/feat/auth/presentation/cubit/regester/regester_cubit.dart';
+import 'package:tamenny/feat/auth/presentation/cubit/regester/regester_stat.dart';
 import 'package:tamenny/feat/auth/presentation/widgets/auth_text_field.dart';
 
 class RegisterPageBody extends StatefulWidget {
@@ -17,19 +23,16 @@ class _RegisterPageBodyState extends State<RegisterPageBody> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _confirmPasswordController =
-      TextEditingController();
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
 
   bool _isPasswordVisible = false;
-  bool _isConfirmPasswordVisible = false;
+  bool _acceptTerms = false;
 
   @override
   void dispose() {
     _nameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
-    _confirmPasswordController.dispose();
     super.dispose();
   }
 
@@ -113,38 +116,97 @@ class _RegisterPageBodyState extends State<RegisterPageBody> {
                           _isPasswordVisible = !_isPasswordVisible;
                         });
                       },
-                      validator: AppValidators.password
+                      validator: AppValidators.password,
                     ),
-                    const Gap(18),
-                    AuthTextField(
-                      controller: _confirmPasswordController,
-                      label: 'تأكيد كلمة السر',
-                      hintText: 'أعد إدخال كلمة السر',
-                      obscureText: !_isConfirmPasswordVisible,
-                      suffixIcon: Icon(
-                        _isConfirmPasswordVisible
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                        color: AppColors.textSecondary,
-                      ),
-                      onSuffixTap: () {
-                        setState(() {
-                          _isConfirmPasswordVisible =
-                              !_isConfirmPasswordVisible;
-                        });
+                    const Gap(12),
+                    Row(
+                      children: [
+                        Checkbox(
+                          value: _acceptTerms,
+                          activeColor: AppColors.primary,
+                          onChanged: (value) {
+                            setState(() {
+                              _acceptTerms = value ?? false;
+                            });
+                          },
+                        ),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                _acceptTerms = !_acceptTerms;
+                              });
+                            },
+                            child: Text(
+                              'أوافق على الشروط والأحكام',
+                              style: AppFonts.cairoRegular.copyWith(
+                                color: AppColors.textSecondary,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Gap(20),
+                    BlocConsumer<RegisterCubit, RegisterState>(
+                      listener: (context, state) {
+                        if (state is RegisterSuccess) {
+                          Fluttertoast.showToast(
+                            msg: 'تم إنشاء الحساب بنجاح',
+                            backgroundColor: AppColors.onlineStatus,
+                            fontSize: 16,
+                            textColor: AppColors.textOnColor,
+                          );
+                          context.go(AuthRouter.homePage);
+                        } else if (state is RegisterError) {
+                          Fluttertoast.showToast(
+                            msg: state.message,
+                            toastLength: Toast.LENGTH_LONG,
+                            backgroundColor: AppColors.emergency,
+                            fontSize: 16,
+                            textColor: AppColors.textOnColor,
+                          );
+                        }
                       },
-                      validator: (value) => AppValidators.confirmPassword(
-                        value,
-                        _passwordController.text,
-                      ),
-                    ),
-                    const Gap(24),
-                    CustomButton(
-                      text: 'إنشاء حساب',
-                      onPressed: () => _formKey.currentState?.validate(),
-                    ), 
+                      builder: (context, state) {
+                        if (state is RegisterLoading) {
+                          return Container(
+                            width: double.infinity,
+                            height: 50,
+                            decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  color: AppColors.textOnColor,
+                                  strokeWidth: 2.5,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
 
-                    Gap(12), 
+                        return CustomButton(
+                          text: 'إنشاء حساب',
+                          onPressed: () {
+                            if (_formKey.currentState?.validate() ?? false) {
+                              context.read<RegisterCubit>().register(
+                                fullName: _nameController.text,
+                                email: _emailController.text,
+                                password: _passwordController.text,
+                                acceptTerms: _acceptTerms,
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                    const Gap(12),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
