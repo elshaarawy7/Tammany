@@ -1,5 +1,7 @@
 import 'package:gap/gap.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tamenny/core/router/home_router.dart';
 import 'package:tamenny/feat/home/presentation/widgets/home_action_card.dart';
 import 'package:tamenny/feat/home/presentation/widgets/home_emergency_card.dart';
 import 'package:tamenny/feat/home/presentation/widgets/home_header.dart';
@@ -18,24 +20,40 @@ class HomePageBody extends StatelessWidget {
   final VoidCallback? onDirectionsTap;
   final ValueChanged<int>? onActionTap;
 
-  static const List<HomeActionItem> _actionItems = [
-    HomeActionItem(
-      title: 'اسأل المساعد الطبي',
-      icon: Icons.chat_bubble_outline_rounded,
-    ),
-    HomeActionItem(title: 'صوّر الإصابة', icon: Icons.camera_alt_outlined),
-    HomeActionItem(
-      title: 'حلّل أشعة أو تقرير',
-      icon: Icons.description_outlined,
-    ),
-    HomeActionItem(
-      title: 'الإسعافات الأولية',
-      icon: Icons.local_hospital_outlined,
-    ),
-  ];
+ 
 
   @override
   Widget build(BuildContext context) {
+    final List<HomeActionItem> actionItems = [
+      HomeActionItem(
+        title: 'اسأل المساعد الطبي',
+        icon: Icons.chat_bubble_outline_rounded,
+        onTap: () {
+          onActionTap?.call(0);
+        },
+      ),
+      HomeActionItem(
+        title: 'صوّر الإصابة',
+        icon: Icons.camera_alt_outlined,
+        onTap: () {
+          onActionTap?.call(1);
+        },
+      ),
+      HomeActionItem(
+        title: 'حلّل أشعة أو تقرير',
+        icon: Icons.description_outlined,
+        onTap: () {
+          onActionTap?.call(2);
+        },
+      ),
+      HomeActionItem(
+        title: 'الإسعافات الأولية',
+        icon: Icons.local_hospital_outlined,
+        onTap: () {
+          context.push(HomeRouter.firstAidPage);
+        },
+      ),
+    ];
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
@@ -66,18 +84,10 @@ class HomePageBody extends StatelessWidget {
                   mainAxisSpacing: 12,
                   childAspectRatio: 1.32,
                 ),
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final item = _actionItems[index];
-                  return HomeActionCard(
-                    item: HomeActionItem(
-                      title: item.title,
-                      icon: item.icon,
-                      onTap: onActionTap != null
-                          ? () => onActionTap!(index)
-                          : null,
-                    ),
-                  );
-                }, childCount: _actionItems.length),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => HomeActionCard(item: actionItems[index]),
+                  childCount: actionItems.length,
+                ),
               ),
             ),
             const SliverGap(16),
