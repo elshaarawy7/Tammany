@@ -1,4 +1,4 @@
-# Tammany Medical AI Chatbot & RAG System (Ahmed Mahmoud)
+# Tammany Medical AI Chatbot & RAG System
 
 Standalone FastAPI + Qdrant + Bilingual RAG service providing the Medical AI Chatbot API for the Tammany application.
 
@@ -12,7 +12,7 @@ Standalone FastAPI + Qdrant + Bilingual RAG service providing the Medical AI Cha
 ## Quick Start
 
 ```powershell
-cd "ai\ahmed mahmoud"
+cd "ai\chatbot data"
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt

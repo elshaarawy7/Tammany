@@ -5,10 +5,10 @@
 - **Python**: 3.14+ (project tested on Python 3.14.6)
 - **Ollama** (for local offline-capable embeddings & LLM inference) — OR an API key for **Google Gemini** / **OpenAI-compatible** provider.
 
-## 2. AI Backend Setup (`ai/ahmed mahmoud/`)
+## 2. AI Backend Setup (`ai/chatbot data/`)
 
 ```powershell
-cd "ai\ahmed mahmoud"
+cd "ai\chatbot data"
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
@@ -74,7 +74,7 @@ Once the server is running on port `8000`, mobile/web clients connect to:
 
 ```powershell
 # AI backend unit + integration tests (uses temporary SQLite & in-memory Qdrant)
-cd "ai\ahmed mahmoud"
+cd "ai\chatbot data"
 pytest -v
 
 # Reproducible RAG & LLM evaluation benchmark

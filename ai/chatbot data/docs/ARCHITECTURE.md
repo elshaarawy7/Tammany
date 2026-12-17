@@ -2,7 +2,7 @@
 
 ## 1. High-Level System Architecture
 
-The Medical AI Chatbot is hosted as a standalone FastAPI RAG service in `ai/ahmed mahmoud/`, providing bilingual REST APIs for the **Tammany (`tamenny`)** application alongside the existing **Mohamed Fathy Auth API** (`backend/Mohamed Fathy/`) and **FirstAidApi** (.NET OSM nearby-facilities service).
+The Medical AI Chatbot is hosted as a standalone FastAPI RAG service in `ai/chatbot data/`, providing bilingual REST APIs for the **Tammany (`tamenny`)** application alongside the existing **Mohamed Fathy Auth API** (`backend/Mohamed Fathy/`) and **FirstAidApi** (.NET OSM nearby-facilities service).
 
 ```mermaid
 flowchart TB
@@ -12,7 +12,7 @@ flowchart TB
         UI --> Http
     end
 
-    subgraph Backend["Medical AI FastAPI Service (ai/ahmed mahmoud/app/)"]
+    subgraph Backend["Medical AI FastAPI Service (ai/chatbot data/app/)"]
         ChatAPI["/api/v1/chat/* (routers/chat.py)"]
         Sec["Security & Rate Limit (OptionalCurrentUser, SlidingWindowRateLimiter)"]
         SQLite[("SQLite DB (chat_conversations, chat_messages)")]
@@ -63,9 +63,9 @@ flowchart TD
 
 | Layer | Location | Purpose |
 | --- | --- | --- |
-| FastAPI App & Middleware | `ai/ahmed mahmoud/app/main.py` & `app/core/` | CORS, sliding-window rate limiting, JWT session scoping, standardized error handling |
-| FastAPI Chat API | `ai/ahmed mahmoud/app/routers/chat.py` | `/api/v1/chat/status`, `/message`, `/conversations`, `/conversations/{id}` |
-| Database Models | `ai/ahmed mahmoud/app/models/chat.py` & `app/db/chat_repository.py` | `ChatConversation` and `ChatMessageRecord` tables in SQLite |
-| RAG & Safety Engine | `ai/ahmed mahmoud/app/rag/` | `arabic_nlp.py`, `safety.py`, `prompts.py`, `embeddings.py`, `vector_store.py`, `llm.py`, `pipeline.py` |
-| KB Ingestion Pipeline | `ai/ahmed mahmoud/app/rag/ingest.py` & `scripts/ingest_medical_kb.py` | Fetches, cleans, deduplicates (SHA-256), chunks, embeds, and indexes WHO/MedlinePlus/NHS/CDC sources |
-| Evaluation Framework | `ai/ahmed mahmoud/eval/` | 26-case bilingual evaluation dataset & automated evaluation runner |
+| FastAPI App & Middleware | `ai/chatbot data/app/main.py` & `app/core/` | CORS, sliding-window rate limiting, JWT session scoping, standardized error handling |
+| FastAPI Chat API | `ai/chatbot data/app/routers/chat.py` | `/api/v1/chat/status`, `/message`, `/conversations`, `/conversations/{id}` |
+| Database Models | `ai/chatbot data/app/models/chat.py` & `app/db/chat_repository.py` | `ChatConversation` and `ChatMessageRecord` tables in SQLite |
+| RAG & Safety Engine | `ai/chatbot data/app/rag/` | `arabic_nlp.py`, `safety.py`, `prompts.py`, `embeddings.py`, `vector_store.py`, `llm.py`, `pipeline.py` |
+| KB Ingestion Pipeline | `ai/chatbot data/app/rag/ingest.py` & `scripts/ingest_medical_kb.py` | Fetches, cleans, deduplicates (SHA-256), chunks, embeds, and indexes WHO/MedlinePlus/NHS/CDC sources |
+| Evaluation Framework | `ai/chatbot data/eval/` | 26-case bilingual evaluation dataset & automated evaluation runner |

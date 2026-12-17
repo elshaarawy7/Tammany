@@ -1,6 +1,6 @@
 # Tammany Medical AI Chatbot — API Documentation
 
-All chat endpoints are served by the FastAPI application in `ai/ahmed mahmoud/` under prefix `/api/v1` and use the repository's standardized error schema (`ApiError`):
+All chat endpoints are served by the FastAPI application in `ai/chatbot data/` under prefix `/api/v1` and use the repository's standardized error schema (`ApiError`):
 
 ```json
 {

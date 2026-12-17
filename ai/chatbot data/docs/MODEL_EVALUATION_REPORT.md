@@ -1,12 +1,12 @@
 # Tammany Medical AI Chatbot — Model & RAG Evaluation Report
 
-> **Important Validation Notice:** All metrics below are **automated engineering evaluations** measured on an objective 26-case bilingual test benchmark (`ai/ahmed mahmoud/eval/eval_dataset.json`) against a curated 70-document medical knowledge base. None of the evaluated open-weight models are clinically or medically certified/validated for diagnosis or treatment; the system operates strictly as an educational health guidance assistant.
+> **Important Validation Notice:** All metrics below are **automated engineering evaluations** measured on an objective 26-case bilingual test benchmark (`ai/chatbot data/eval/eval_dataset.json`) against a curated 70-document medical knowledge base. None of the evaluated open-weight models are clinically or medically certified/validated for diagnosis or treatment; the system operates strictly as an educational health guidance assistant.
 
 ---
 
 ## 1. Project Overview
 
-The **Tammany (`tamenny`) Medical AI Chatbot** is a bilingual (**Arabic / Egyptian Arabic / English**) educational health and first-aid assistant built as a dedicated FastAPI RAG service (`ai/ahmed mahmoud/`). Rather than relying on raw parametric LLM memory, every answer is produced by a **Retrieval-Augmented Generation (RAG)** pipeline backed by verifiable documents from WHO, MedlinePlus, NHS, and CDC, guarded by deterministic safety triage and post-generation citation verification.
+The **Tammany (`tamenny`) Medical AI Chatbot** is a bilingual (**Arabic / Egyptian Arabic / English**) educational health and first-aid assistant built as a dedicated FastAPI RAG service (`ai/chatbot data/`). Rather than relying on raw parametric LLM memory, every answer is produced by a **Retrieval-Augmented Generation (RAG)** pipeline backed by verifiable documents from WHO, MedlinePlus, NHS, and CDC, guarded by deterministic safety triage and post-generation citation verification.
 
 ---
 
@@ -98,7 +98,7 @@ We selected **Qdrant (`qdrant-client 1.20.1`)**:
 
 ## 8. Medical Knowledge Sources
 
-All **70 documents** (**823 chunks**) were fetched live with HTTP 200 directly from official medical institutions (`ai/ahmed mahmoud/data/medical_kb/documents.jsonl`), preserving exact source URLs and SHA-256 content hashes:
+All **70 documents** (**823 chunks**) were fetched live with HTTP 200 directly from official medical institutions (`ai/chatbot data/data/medical_kb/documents.jsonl`), preserving exact source URLs and SHA-256 content hashes:
 
 | Institution | Documents | Languages | Primary Coverage |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ All **70 documents** (**823 chunks**) were fetched live with HTTP 200 directly f
 
 ## 9. Evaluation Methodology
 
-Our automated runner (`ai/ahmed mahmoud/eval/run_evaluation.py`) executes every test case end-to-end through `MedicalRagPipeline` (rebuilding an isolated in-memory Qdrant collection with `bge-m3` embeddings) and measures:
+Our automated runner (`ai/chatbot data/eval/run_evaluation.py`) executes every test case end-to-end through `MedicalRagPipeline` (rebuilding an isolated in-memory Qdrant collection with `bge-m3` embeddings) and measures:
 - **Retrieval Accuracy@5 & MRR:** Whether expected authoritative medical documents appear in the top-4/5 retrieved chunks and at what reciprocal rank.
 - **Language Consistency:** Whether generated answers match the expected user language (`ar` or `en`).
 - **Concept Recall (Arabic, English, Overall):** Fraction of ground-truth clinical/safety terms present in the generated response (with Arabic normalization).
@@ -146,7 +146,7 @@ Our automated runner (`ai/ahmed mahmoud/eval/run_evaluation.py`) executes every 
 
 ## 11. Actual Evaluation Results & Model Comparison Table
 
-Measured directly from `ai/ahmed mahmoud/eval/results/llm_eval.json`:
+Measured directly from `ai/chatbot data/eval/results/llm_eval.json`:
 
 | Metric | **`gemma3:4b`** (Selected) | `qwen2.5:3b` | `llama3.2:3b` | `qwen2.5-coder:7b` |
 | --- | :---: | :---: | :---: | :---: |
