@@ -1,0 +1,28 @@
+{
+  "bge-m3": {
+    "indexed_docs": 70,
+    "indexed_chunks": 823,
+    "index_seconds": 21.1,
+    "recall_at_5_overall": 1.0,
+    "mrr_overall": 0.9087,
+    "recall_at_5_ar": 1.0,
+    "mrr_ar": 0.8258,
+    "recall_at_5_en": 1.0,
+    "mrr_en": 1.0,
+    "mean_in_domain_top_dense_score": 0.6735,
+    "mean_out_of_kb_top_dense_score": 0.2871
+  },
+  "nomic-embed-text": {
+    "indexed_docs": 70,
+    "indexed_chunks": 823,
+    "index_seconds": 14.61,
+    "recall_at_5_overall": 0.8095,
+    "mrr_overall": 0.7857,
+    "recall_at_5_ar": 0.6364,
+    "mrr_ar": 0.6364,
+    "recall_at_5_en": 1.0,
+    "mrr_en": 0.95,
+    "mean_in_domain_top_dense_score": 0.7112,
+    "mean_out_of_kb_top_dense_score": 0.5799
+  }
+}

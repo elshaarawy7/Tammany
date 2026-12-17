@@ -1,0 +1,160 @@
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+import httpx
+
+from app.core.config import BASE_DIR, Settings, settings
+from app.rag.chunker import DocumentChunk, MedicalDocument, chunk_medical_document, compute_sha256
+from app.rag.embeddings import EmbeddingProvider, create_embedding_provider
+from app.rag.sources_catalog import MEDICAL_SOURCES_CATALOG, MedicalSourceSpec
+from app.rag.text_cleaner import extract_medical_text
+from app.rag.vector_store import QdrantMedicalVectorStore, create_vector_store
+
+DEFAULT_CORPUS_PATH = BASE_DIR / "data" / "medical_kb" / "documents.jsonl"
+SAMPLE_FALLBACK_PATH = BASE_DIR / "data" / "medical_kb" / "sample_fallback.jsonl"
+
+
+@dataclass
+class IngestionSummary:
+    fetched_docs: int = 0
+    failed_docs: int = 0
+    indexed_docs: int = 0
+    updated_docs: int = 0
+    skipped_unchanged_docs: int = 0
+    total_chunks_upserted: int = 0
+    total_chunks_in_store: int = 0
+    failures: list[str] | None = None
+
+
+def fetch_official_corpus(
+    output_path: Path = DEFAULT_CORPUS_PATH,
+    *,
+    sources: tuple[MedicalSourceSpec, ...] = MEDICAL_SOURCES_CATALOG,
+    limit: int | None = None,
+    timeout: float = 20.0,
+) -> tuple[list[MedicalDocument], list[str]]:
+    """Fetch, clean, and persist official medical web pages with original URLs and hashes."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    selected = sources[:limit] if limit is not None else sources
+    documents: list[MedicalDocument] = []
+    failures: list[str] = []
+    seen_urls: set[str] = set()
+
+    headers = {
+        "User-Agent": "TammanyMedicalRAG/1.0 (Educational Graduation Project; +https://github.com/elshaarawy7/Tammany)"
+    }
+    with httpx.Client(headers=headers, follow_redirects=True, timeout=timeout) as client:
+        for spec in selected:
+            if spec.url in seen_urls:
+                continue
+            seen_urls.add(spec.url)
+            try:
+                resp = client.get(spec.url)
+                resp.raise_for_status()
+                extracted_title, cleaned_text = extract_medical_text(resp.text, spec.source_org)
+                if len(cleaned_text) < 120:
+                    failures.append(f"{spec.doc_id}: extracted text too short ({len(cleaned_text)} chars)")
+                    continue
+                doc = MedicalDocument(
+                    doc_id=spec.doc_id,
+                    title=spec.title or extracted_title,
+                    url=spec.url,
+                    source_org=spec.source_org,
+                    language=spec.language,
+                    category=spec.category,
+                    text=cleaned_text,
+                    fetched_at=datetime.now(timezone.utc).isoformat(),
+                    content_sha256=compute_sha256(cleaned_text),
+                )
+                documents.append(doc)
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"{spec.doc_id} ({spec.url}): {exc}")
+
+    save_documents_jsonl(documents, output_path)
+    return documents, failures
+
+
+def save_documents_jsonl(documents: list[MedicalDocument], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for doc in documents:
+            handle.write(json.dumps(asdict(doc), ensure_ascii=False) + "\n")
+
+
+def load_documents_jsonl(path: Path) -> list[MedicalDocument]:
+    if not path.exists():
+        return []
+    docs: list[MedicalDocument] = []
+    seen_doc_ids: set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            doc_id = row["doc_id"]
+            if doc_id in seen_doc_ids:
+                continue
+            seen_doc_ids.add(doc_id)
+            text = row["text"]
+            docs.append(
+                MedicalDocument(
+                    doc_id=doc_id,
+                    title=row["title"],
+                    url=row["url"],
+                    source_org=row["source_org"],
+                    language=row["language"],
+                    category=row["category"],
+                    text=text,
+                    fetched_at=row.get("fetched_at", ""),
+                    content_sha256=row.get("content_sha256") or compute_sha256(text),
+                )
+            )
+    return docs
+
+
+async def index_documents(
+    documents: list[MedicalDocument],
+    *,
+    embedder: EmbeddingProvider | None = None,
+    vector_store: QdrantMedicalVectorStore | None = None,
+    cfg: Settings = settings,
+    force_reindex: bool = False,
+    batch_size: int = 24,
+) -> IngestionSummary:
+    """Chunk, embed, deduplicate, and upsert medical documents into Qdrant."""
+    own_store = vector_store is None
+    store = vector_store or create_vector_store(cfg)
+    emb = embedder or create_embedding_provider(cfg)
+    summary = IngestionSummary(fetched_docs=len(documents), failures=[])
+
+    try:
+        existing_hashes = {} if force_reindex else store.get_indexed_doc_hashes()
+        if force_reindex and store.collection_exists():
+            store.client.delete_collection(store.collection_name)
+
+        chunks_to_index: list[DocumentChunk] = []
+        for doc in documents:
+            existing_sha = existing_hashes.get(doc.doc_id)
+            if existing_sha == doc.content_sha256:
+                summary.skipped_unchanged_docs += 1
+                continue
+            if existing_sha is not None:
+                store.delete_document_chunks(doc.doc_id)
+                summary.updated_docs += 1
+            else:
+                summary.indexed_docs += 1
+            chunks_to_index.extend(chunk_medical_document(doc))
+
+        for start in range(0, len(chunks_to_index), batch_size):
+            batch = chunks_to_index[start : start + batch_size]
+            vectors = await emb.embed_texts([chunk.embed_text for chunk in batch])
+            summary.total_chunks_upserted += store.upsert_chunks(batch, vectors)
+
+        summary.total_chunks_in_store = store.count_chunks()
+        return summary
+    finally:
+        if own_store:
+            store.close()
