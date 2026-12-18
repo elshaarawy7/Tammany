@@ -1,6 +1,7 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 
 import httpx
@@ -11,6 +12,8 @@ from app.rag.embeddings import EmbeddingProvider, create_embedding_provider
 from app.rag.sources_catalog import MEDICAL_SOURCES_CATALOG, MedicalSourceSpec
 from app.rag.text_cleaner import extract_medical_text
 from app.rag.vector_store import QdrantMedicalVectorStore, create_vector_store
+
+logger = logging.getLogger("tammany.ingest")
 
 DEFAULT_CORPUS_PATH = BASE_DIR / "data" / "medical_kb" / "documents.jsonl"
 SAMPLE_FALLBACK_PATH = BASE_DIR / "data" / "medical_kb" / "sample_fallback.jsonl"
@@ -158,3 +161,37 @@ async def index_documents(
     finally:
         if own_store:
             store.close()
+
+
+async def ensure_corpus_indexed(
+    *,
+    embedder: EmbeddingProvider,
+    vector_store: QdrantMedicalVectorStore,
+    corpus_path: Path = DEFAULT_CORPUS_PATH,
+    cfg: Settings = settings,
+) -> IngestionSummary | None:
+    """Index the bundled corpus into an already-open vector store.
+
+    Safe to run on every startup: documents whose content hash is already indexed are skipped,
+    so a restart after a partial or failed run simply continues. Never raises; failures are logged.
+    """
+    try:
+        docs = load_documents_jsonl(corpus_path)
+        if not docs:
+            logger.warning("Auto-ingest skipped: no documents found at %s", corpus_path)
+            return None
+        logger.info("Auto-ingest started: %d documents", len(docs))
+        summary = await index_documents(
+            docs, embedder=embedder, vector_store=vector_store, cfg=cfg
+        )
+        logger.info(
+            "Auto-ingest finished: new=%d updated=%d skipped=%d chunks_in_store=%d",
+            summary.indexed_docs,
+            summary.updated_docs,
+            summary.skipped_unchanged_docs,
+            summary.total_chunks_in_store,
+        )
+        return summary
+    except Exception:
+        logger.exception("Auto-ingest failed; it will be retried on the next restart")
+        return None

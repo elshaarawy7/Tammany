@@ -35,7 +35,7 @@ class Settings(BaseSettings):
 
     GEMINI_API_KEY: str | None = None
     GEMINI_CHAT_MODEL: str = "gemini-2.5-flash"
-    GEMINI_EMBED_MODEL: str = "text-embedding-004"
+    GEMINI_EMBED_MODEL: str = "gemini-embedding-2"
 
     OPENAI_API_KEY: str | None = None
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     RAG_HYBRID_ALPHA: float = Field(default=0.70, ge=0.0, le=1.0)
     RAG_MAX_CONTEXT_CHARS: int = Field(default=4500, ge=500, le=32000)
     CHAT_HISTORY_LIMIT: int = Field(default=8, ge=0, le=30)
+
+    # Index data/medical_kb/documents.jsonl in the background on startup.
+    # Idempotent: unchanged documents are skipped. Used for hosted deployments (e.g. Railway).
+    AUTO_INGEST_ON_STARTUP: bool = False
 
     # Chat Security & Limits
     CHAT_REQUIRE_AUTH: bool = False
