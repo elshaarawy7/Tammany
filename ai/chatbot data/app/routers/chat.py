@@ -113,6 +113,7 @@ async def send_chat_message(
     if user_id is None and not guest_session_id:
         guest_session_id = str(uuid.uuid4())
 
+    is_new_conversation = False
     if payload.conversationId:
         conversation = find_conversation_by_id(db, payload.conversationId)
         if conversation is None:
@@ -139,6 +140,7 @@ async def send_chat_message(
             title=payload.message[:60].strip(),
             language=payload.languageHint or "ar",
         )
+        is_new_conversation = True
 
     prior_records = get_conversation_messages(
         db,
@@ -153,11 +155,18 @@ async def send_chat_message(
         for r in prior_records
     ]
 
-    rag_result = await pipeline.answer_question(
-        payload.message,
-        history=history,
-        language_hint=payload.languageHint,
-    )
+    try:
+        rag_result = await pipeline.answer_question(
+            payload.message,
+            history=history,
+            language_hint=payload.languageHint,
+        )
+    except Exception:
+        # Don't leave an empty conversation behind when the AI call fails
+        # (e.g. 503 AI_SERVICE_UNAVAILABLE / EMBEDDING_UNAVAILABLE).
+        if is_new_conversation:
+            delete_conversation(db, conversation)
+        raise
 
     add_message(
         db,

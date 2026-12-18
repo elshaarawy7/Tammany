@@ -17,6 +17,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(TEST_DIR, 'test_chat.db').as_posi
 os.environ["JWT_SECRET_KEY"] = TEST_SECRET
 
 from app.core.config import settings  # noqa: E402
+from app.core.error_handler import ApiError  # noqa: E402
 from app.core.rate_limit import chat_rate_limiter  # noqa: E402
 from app.db.database import engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -261,6 +262,33 @@ def test_auth_isolation_and_privacy_safe_logging(api_client, caplog):
         f"/api/v1/chat/conversations/{convo_id}",
         headers={"Authorization": f"Bearer {token_a}"},
     ).status_code == 404
+
+
+def test_ai_failure_does_not_leave_empty_conversation(api_client, monkeypatch):
+    client, pipeline, _ = api_client
+    session_id = "ai-fail-session-1234"
+
+    async def _boom(*args, **kwargs):
+        raise ApiError(
+            503,
+            "AI_SERVICE_UNAVAILABLE",
+            "Could not connect to the AI service.",
+            "Try again shortly.",
+        )
+
+    monkeypatch.setattr(pipeline, "answer_question", _boom)
+    resp = client.post(
+        "/api/v1/chat/message",
+        json={"message": "burn first aid", "sessionId": session_id},
+    )
+    assert resp.status_code == 503
+    assert resp.json()["errorType"] == "AI_SERVICE_UNAVAILABLE"
+
+    listed = client.get(
+        "/api/v1/chat/conversations", headers={"X-Chat-Session-Id": session_id}
+    )
+    assert listed.status_code == 200
+    assert listed.json() == []
 
 
 def test_validation_and_rate_limiting(api_client, monkeypatch):
