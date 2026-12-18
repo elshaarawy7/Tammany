@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import asyncio
 from typing import Sequence
 
 import httpx
@@ -148,11 +149,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 for text in texts:
-                    response = await client.post(
-                        url,
-                        params={"key": self.api_key},
-                        json={"content": {"parts": [{"text": text}]}},
-                    )
+                    response = await self._post_with_retry(client, url, text)
                     if response.status_code >= 400:
                         raise ApiError(
                             502,
@@ -160,7 +157,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                             f"Gemini embedding API returned status {response.status_code}.",
                             "Verify GEMINI_API_KEY and GEMINI_EMBED_MODEL.",
                         )
-                    values = response.json().get("embedding", {}).get("values", [])
+                    values = self._extract_values(response.json())
+                    if not values:
+                        raise ApiError(
+                            502,
+                            "EMBEDDING_INVALID_RESPONSE",
+                            "Gemini embedding API returned no vector values.",
+                            "Verify GEMINI_EMBED_MODEL.",
+                        )
                     vectors.append(_l2_normalize(values))
         except httpx.HTTPError as exc:
             raise ApiError(
@@ -170,6 +174,38 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                 "Check network connectivity and try again.",
             ) from exc
         return vectors
+
+    async def _post_with_retry(
+        self, client: httpx.AsyncClient, url: str, text: str, max_attempts: int = 6
+    ) -> httpx.Response:
+        """POST one embedContent request, backing off on rate limits (429) and 5xx errors."""
+        response: httpx.Response | None = None
+        for attempt in range(max_attempts):
+            response = await client.post(
+                url,
+                params={"key": self.api_key},
+                json={"content": {"parts": [{"text": text}]}},
+            )
+            if response.status_code != 429 and response.status_code < 500:
+                return response
+            if attempt == max_attempts - 1:
+                break
+            retry_after = response.headers.get("retry-after", "")
+            delay = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else 2.0 ** attempt * 2
+            await asyncio.sleep(min(delay, 60.0))
+        assert response is not None
+        return response
+
+    @staticmethod
+    def _extract_values(data: dict) -> list[float]:
+        """Accept both response shapes: {"embedding": {"values": [...]}} and {"embeddings": [{"values": [...]}]}."""
+        single = data.get("embedding")
+        if isinstance(single, dict) and single.get("values"):
+            return single["values"]
+        many = data.get("embeddings")
+        if isinstance(many, list) and many and isinstance(many[0], dict):
+            return many[0].get("values") or []
+        return []
 
 
 def create_embedding_provider(

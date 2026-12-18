@@ -22,7 +22,8 @@ from app.core.rate_limit import chat_rate_limiter  # noqa: E402
 from app.db.database import engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.rag.chunker import MedicalDocument, chunk_medical_document, compute_sha256  # noqa: E402
-from app.rag.embeddings import EmbeddingProvider  # noqa: E402
+from app.rag.embeddings import EmbeddingProvider, GeminiEmbeddingProvider  # noqa: E402
+from app.rag.ingest import ensure_corpus_indexed, save_documents_jsonl  # noqa: E402
 from app.rag.llm import ChatTurn, LLMProvider, LLMResult  # noqa: E402
 from app.rag.pipeline import MedicalRagPipeline  # noqa: E402
 from app.rag.vector_store import QdrantMedicalVectorStore  # noqa: E402
@@ -303,3 +304,162 @@ def test_validation_and_rate_limiting(api_client, monkeypatch):
     limited = client.post("/api/v1/chat/message", json={"message": "burn first aid", "sessionId": "rate-test-1234"})
     assert limited.status_code == 429
     assert limited.json()["errorType"] == "RATE_LIMIT_EXCEEDED"
+
+
+def _tiny_corpus(path: Path) -> None:
+    docs = [
+        MedicalDocument(
+            doc_id="who_ar_burns",
+            title="الحروق - منظمة الصحة العالمية",
+            url="https://www.who.int/ar/news-room/fact-sheets/detail/burns",
+            source_org="WHO",
+            language="ar",
+            category="first_aid",
+            text="## الإسعافات الأولية للحروق\nبرد الحرق بماء جارٍ لمدة 20 دقيقة.",
+            fetched_at="2026-12-17T00:00:00Z",
+            content_sha256=compute_sha256("auto_ar_burns"),
+        ),
+        MedicalDocument(
+            doc_id="nhs_chest_pain",
+            title="Chest pain - NHS",
+            url="https://www.nhs.uk/conditions/chest-pain/",
+            source_org="NHS",
+            language="en",
+            category="emergency",
+            text="## Chest pain emergency\nCall emergency services if chest pain spreads to your arm.",
+            fetched_at="2026-12-17T00:00:00Z",
+            content_sha256=compute_sha256("auto_en_chest"),
+        ),
+    ]
+    save_documents_jsonl(docs, path)
+
+
+def test_ensure_corpus_indexed_is_idempotent(tmp_path):
+    corpus = tmp_path / "docs.jsonl"
+    _tiny_corpus(corpus)
+    store = QdrantMedicalVectorStore(collection_name="auto_ingest_test", in_memory=True)
+    try:
+        first = asyncio.run(
+            ensure_corpus_indexed(embedder=MockEmbedder(), vector_store=store, corpus_path=corpus)
+        )
+        assert first is not None and first.indexed_docs == 2
+        chunks_after_first = store.count_chunks()
+        assert chunks_after_first > 0
+
+        second = asyncio.run(
+            ensure_corpus_indexed(embedder=MockEmbedder(), vector_store=store, corpus_path=corpus)
+        )
+        assert second is not None
+        assert second.indexed_docs == 0 and second.skipped_unchanged_docs == 2
+        assert store.count_chunks() == chunks_after_first
+    finally:
+        store.close()
+
+
+def test_ensure_corpus_indexed_never_raises(tmp_path):
+    store = QdrantMedicalVectorStore(collection_name="auto_ingest_missing", in_memory=True)
+    try:
+        missing = tmp_path / "nope.jsonl"
+        assert asyncio.run(
+            ensure_corpus_indexed(embedder=MockEmbedder(), vector_store=store, corpus_path=missing)
+        ) is None
+
+        class BrokenEmbedder(EmbeddingProvider):
+            model_name = "broken"
+
+            async def embed_texts(self, texts):
+                raise RuntimeError("embedding service down")
+
+        corpus = tmp_path / "docs.jsonl"
+        _tiny_corpus(corpus)
+        assert asyncio.run(
+            ensure_corpus_indexed(embedder=BrokenEmbedder(), vector_store=store, corpus_path=corpus)
+        ) is None
+    finally:
+        store.close()
+
+
+def test_startup_auto_ingest_populates_empty_store(monkeypatch, tmp_path):
+    import app.main as main_module
+
+    corpus = tmp_path / "docs.jsonl"
+    _tiny_corpus(corpus)
+    store = QdrantMedicalVectorStore(collection_name="startup_auto_ingest", in_memory=True)
+    pipeline = MedicalRagPipeline(
+        vector_store=store, embedder=MockEmbedder(), llm=MockMedicalLLM(), cfg=settings
+    )
+
+    async def _ingest_tiny(**kwargs):
+        return await ensure_corpus_indexed(corpus_path=corpus, **kwargs)
+
+    monkeypatch.setattr(settings, "AUTO_INGEST_ON_STARTUP", True)
+    monkeypatch.setattr(main_module, "MedicalRagPipeline", lambda cfg: pipeline)
+    monkeypatch.setattr(main_module, "ensure_corpus_indexed", _ingest_tiny)
+    app.state.rag_pipeline = None
+    chat_rate_limiter.reset()
+
+    with TestClient(app) as client:
+        indexed = 0
+        for _ in range(50):
+            indexed = client.get("/api/v1/chat/status").json()["indexedChunks"]
+            if indexed > 0:
+                break
+            time.sleep(0.1)
+        assert indexed > 0
+        assert client.get("/api/v1/chat/status").json()["ragReady"] is True
+    app.state.rag_pipeline = None
+
+
+def _patch_gemini_http(monkeypatch, responses):
+    """Make GeminiEmbeddingProvider talk to a scripted in-process transport."""
+    import httpx
+
+    import app.rag.embeddings as emb_module
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        item = responses[min(calls["n"], len(responses) - 1)]
+        calls["n"] += 1
+        return item
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        emb_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(emb_module.asyncio, "sleep", _no_sleep)
+    return calls
+
+
+def test_gemini_embeddings_retry_on_rate_limit_and_accept_both_shapes(monkeypatch):
+    import httpx
+
+    calls = _patch_gemini_http(
+        monkeypatch,
+        [
+            httpx.Response(429, json={"error": "rate limited"}),
+            httpx.Response(200, json={"embeddings": [{"values": [3.0, 4.0]}]}),
+            httpx.Response(200, json={"embedding": {"values": [0.0, 2.0]}}),
+        ],
+    )
+    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2")
+    vectors = asyncio.run(provider.embed_texts(["a", "b"]))
+    assert calls["n"] == 3  # one retry after the 429
+    assert vectors[0] == pytest.approx([0.6, 0.8])
+    assert vectors[1] == pytest.approx([0.0, 1.0])
+
+
+def test_gemini_embeddings_give_up_after_repeated_rate_limits(monkeypatch):
+    import httpx
+
+    _patch_gemini_http(monkeypatch, [httpx.Response(429, json={})])
+    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2")
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(provider.embed_texts(["a"]))
+    assert exc.value.error_type == "EMBEDDING_ERROR"
