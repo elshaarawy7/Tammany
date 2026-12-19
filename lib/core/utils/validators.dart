@@ -10,10 +10,10 @@ abstract class AppValidators {
   /// Checks if the value is empty.
   static String? required(
     String? value, {
-    String fieldName = 'Field',
+    String fieldName = 'هذا الحقل',
   }) {
     if (value == null || value.trim().isEmpty) {
-      return '$fieldName is required';
+      return '$fieldName مطلوب';
     }
 
     return null;
@@ -22,17 +22,17 @@ abstract class AppValidators {
   /// Validates email format.
   static String? email(String? value) {
     if (value == null || value.trim().isEmpty) {
-      return 'Email is required';
+      return 'من فضلك أدخل البريد الإلكتروني';
     }
 
     final email = value.trim();
 
     final emailRegex = RegExp(
-      r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$',
+      r'^[\w\.\-]+@([\w\-]+\.)+[\w\-]{2,}$',
     );
 
     if (!emailRegex.hasMatch(email)) {
-      return 'Please enter a valid email';
+      return 'من فضلك أدخل بريد إلكتروني صحيح';
     }
 
     return null;
@@ -41,11 +41,11 @@ abstract class AppValidators {
   /// Validates password.
   static String? password(String? value) {
     if (value == null || value.isEmpty) {
-      return 'Password is required';
+      return 'من فضلك أدخل كلمة السر';
     }
 
     if (value.length < 8) {
-      return 'Password must be at least 8 characters';
+      return 'كلمة السر يجب أن تكون 8 أحرف على الأقل';
     }
 
     return null;
@@ -57,11 +57,11 @@ abstract class AppValidators {
     String password,
   ) {
     if (value == null || value.isEmpty) {
-      return 'Please confirm your password';
+      return 'من فضلك أكد كلمة السر';
     }
 
     if (value != password) {
-      return 'Passwords do not match';
+      return 'كلمتا المرور غير متطابقتين';
     }
 
     return null;
@@ -70,11 +70,18 @@ abstract class AppValidators {
   /// Validates username/name.
   static String? name(String? value) {
     if (value == null || value.trim().isEmpty) {
-      return 'Name is required';
+      return 'من فضلك أدخل الاسم الكامل';
     }
 
-    if (value.trim().length < 2) {
-      return 'Name must be at least 2 characters';
+    final trimmed = value.trim();
+
+    if (trimmed.length < 2) {
+      return 'الاسم يجب أن يكون حرفين على الأقل';
+    }
+
+    final nameRegex = RegExp(r'^[\u0600-\u06FFa-zA-Z\s.\-]+$');
+    if (!nameRegex.hasMatch(trimmed)) {
+      return 'من فضلك أدخل اسماً صحيحاً يحتوي على حروف فقط';
     }
 
     return null;
@@ -83,7 +90,7 @@ abstract class AppValidators {
   /// Validates phone number.
   static String? phone(String? value) {
     if (value == null || value.trim().isEmpty) {
-      return 'Phone number is required';
+      return 'من فضلك أدخل رقم الهاتف';
     }
 
     final phone = value.trim();
@@ -93,7 +100,7 @@ abstract class AppValidators {
     );
 
     if (!phoneRegex.hasMatch(phone)) {
-      return 'Please enter a valid phone number';
+      return 'من فضلك أدخل رقم هاتف صحيح';
     }
 
     return null;

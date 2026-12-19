@@ -1,5 +1,6 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:tamenny/feat/auth/domain/usecase/regester_auth.dart';
+import 'package:tamenny/core/networck/dio_client.dart';
+import 'package:tamenny/feat/auth/domain/usecase/regester_usecase.dart';
 import 'package:tamenny/feat/auth/presentation/cubit/regester/regester_stat.dart';
 
 /// Manages the registration flow and validation state.
@@ -8,11 +9,11 @@ class RegisterCubit extends Cubit<RegisterState> {
 
   RegisterCubit(this.registerUseCase) : super(const RegisterInitial());
 
+  /// Validates input fields and submits the registration request.
   Future<void> register({
     required String fullName,
     required String email,
     required String password,
-    required String confirmPassword,
     required bool acceptTerms,
   }) async {
     final trimmedName = fullName.trim();
@@ -22,7 +23,6 @@ class RegisterCubit extends Cubit<RegisterState> {
       fullName: trimmedName,
       email: trimmedEmail,
       password: password,
-      confirmPassword: confirmPassword,
       acceptTerms: acceptTerms,
     );
     if (validationError != null) {
@@ -43,7 +43,10 @@ class RegisterCubit extends Cubit<RegisterState> {
 
     result.fold(
       (failure) => emit(RegisterError(failure.message)),
-      (registerEntity) => emit(RegisterSuccess(registerEntity)),
+      (registerEntity) {
+        DioClient.setToken(registerEntity.accessToken);
+        emit(RegisterSuccess(registerEntity));
+      },
     );
   }
 
@@ -51,18 +54,10 @@ class RegisterCubit extends Cubit<RegisterState> {
     required String fullName,
     required String email,
     required String password,
-    required String confirmPassword,
     required bool acceptTerms,
   }) {
-    if (fullName.isEmpty ||
-        email.isEmpty ||
-        password.isEmpty ||
-        confirmPassword.isEmpty) {
+    if (fullName.isEmpty || email.isEmpty || password.isEmpty) {
       return 'يرجى ملء جميع الحقول المطلوبة.';
-    }
-
-    if (password != confirmPassword) {
-      return 'كلمتا المرور غير متطابقتين.';
     }
 
     if (!acceptTerms) {

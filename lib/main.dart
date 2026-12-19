@@ -2,8 +2,11 @@ import 'package:device_preview_plus/device_preview_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tamenny/core/router/auth_router.dart';
+import 'package:tamenny/core/server/getit_server.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await setupGetIt();
   runApp(
     DevicePreview(
       enabled: !kReleaseMode,

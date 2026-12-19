@@ -1,3 +1,5 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:fluttertoast/fluttertoast.dart';
 import 'package:gap/gap.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +8,8 @@ import 'package:tamenny/core/theme/app_color.dart';
 import 'package:tamenny/core/theme/app_fonts.dart';
 import 'package:tamenny/core/utils/validators.dart';
 import 'package:tamenny/core/widgets/custom_batton.dart';
+import 'package:tamenny/feat/auth/presentation/cubit/login/login_cubit.dart';
+import 'package:tamenny/feat/auth/presentation/cubit/login/login_state.dart';
 import 'package:tamenny/feat/auth/presentation/widgets/auth_text_field.dart';
 
 class LoginPageBody extends StatefulWidget {
@@ -116,9 +120,60 @@ class _LoginPageBodyState extends State<LoginPageBody> {
                       ),
                     ),
                     const Gap(12),
-                    CustomButton(
-                      text: 'تسجيل الدخول',
-                      onPressed: () => _formKey.currentState?.validate(),
+                    BlocConsumer<LoginCubit, LoginState>(
+                      listener: (context, state) {
+                        if (state is LoginSuccess) {
+                          Fluttertoast.showToast(
+                            msg: 'تم تسجيل الدخول بنجاح',
+                            backgroundColor: AppColors.onlineStatus,
+                            fontSize: 16,
+                            textColor: AppColors.textOnColor,
+                          );
+                          context.go(AuthRouter.homePage);
+                        } else if (state is LoginError) {
+                          Fluttertoast.showToast(
+                            msg: state.message,
+                            toastLength: Toast.LENGTH_LONG,
+                            backgroundColor: AppColors.emergency,
+                            fontSize: 16,
+                            textColor: AppColors.textOnColor,
+                          );
+                        }
+                      },
+                      builder: (context, state) {
+                        if (state is LoginLoading) {
+                          return Container(
+                            width: double.infinity,
+                            height: 50,
+                            decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  color: AppColors.textOnColor,
+                                  strokeWidth: 2.5,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+
+                        return CustomButton(
+                          text: 'تسجيل الدخول',
+                          onPressed: () {
+                            if (_formKey.currentState?.validate() ?? false) {
+                              context.read<LoginCubit>().login(
+                                email: _emailController.text,
+                                password: _passwordController.text,
+                              );
+                            }
+                          },
+                        );
+                      },
                     ),
                     const Gap(20),
                     Container(

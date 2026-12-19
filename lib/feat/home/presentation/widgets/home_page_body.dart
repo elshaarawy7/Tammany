@@ -20,8 +20,6 @@ class HomePageBody extends StatelessWidget {
   final VoidCallback? onDirectionsTap;
   final ValueChanged<int>? onActionTap;
 
- 
-
   @override
   Widget build(BuildContext context) {
     final List<HomeActionItem> actionItems = [
