@@ -1,6 +1,5 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-import logging
 import time
 from typing import Literal
 
@@ -208,7 +207,7 @@ class GeminiLLMProvider(LLMProvider):
         messages: list[ChatTurn],
         *,
         temperature: float = 0.15,
-        max_tokens: int = 850,
+        max_tokens: int = 2048,
     ) -> LLMResult:
         started = time.perf_counter()
         system_parts = [m.content for m in messages if m.role == "system"]
@@ -224,33 +223,31 @@ class GeminiLLMProvider(LLMProvider):
             "contents": contents,
             "generationConfig": {
                 "temperature": temperature,
-                "maxOutputTokens": max_tokens,
+                "maxOutputTokens": max(max_tokens, 2048),
+                "thinkingConfig": {"thinkingBudget": 0},
             },
         }
         if system_parts:
             payload["system_instruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-        # Gemini 3.x "thinks" by default and thought tokens count against maxOutputTokens, so a small
-        # limit cuts the visible answer off mid-way. Keep thinking low and leave room for the answer.
-        if self.model_name.startswith("gemini-3"):
-            payload["generationConfig"]["maxOutputTokens"] = max(max_tokens, 4096)
-            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, params={"key": self.api_key}, json=payload)
-                if response.status_code == 400 and "thinkingConfig" in payload["generationConfig"]:
-                    # This model rejected the thinking setting: retry once without it.
-                    del payload["generationConfig"]["thinkingConfig"]
+        response = None
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            for _ in range(2):
+                try:
                     response = await client.post(url, params={"key": self.api_key}, json=payload)
-        except httpx.HTTPError as exc:
+                    break
+                except httpx.HTTPError as exc:
+                    last_exc = exc
+
+        if response is None:
             raise ApiError(
                 503,
                 "AI_SERVICE_UNAVAILABLE",
                 "Could not connect to Gemini API.",
                 "Check network connectivity and try again.",
-            ) from exc
+            ) from last_exc
 
         if response.status_code >= 400:
             raise ApiError(
@@ -263,11 +260,9 @@ class GeminiLLMProvider(LLMProvider):
         data = response.json()
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content", {}).get("parts") if candidates else []) or []
-        content = "".join(p.get("text", "") for p in parts).strip()
-        if candidates and candidates[0].get("finishReason") == "MAX_TOKENS":
-            logging.getLogger("tammany.llm").warning(
-                "Gemini answer was cut off at the token limit (model=%s)", self.model_name
-            )
+        content = "".join(
+            p.get("text", "") for p in parts if not p.get("thought")
+        ).strip()
         if not content:
             raise ApiError(
                 502,

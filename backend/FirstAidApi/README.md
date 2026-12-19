@@ -1,35 +1,49 @@
-# FirstAidApi
+# First Aid and Nearby Facilities - Backend
 
-API بيرجع المستشفيات والعيادات القريبة من موقع المستخدم، باستخدام بيانات OpenStreetMap (مجانية).
+ASP.NET Core (.NET 10) backend that returns nearby hospitals and clinics based on the user's location, using OpenStreetMap data.
 
-## المتطلبات
-- .NET 10 SDK (أو .NET 8 فما فوق)
-- اتصال بالإنترنت (البيانات من سيرفر Overpass العام)
+## Live API
 
-## التشغيل
-نفّذ الأمر: dotnet run
-بعدها يظهر: Now listening on: http://localhost:5295
+Not deployed yet. The API currently runs locally:
 
-## التوثيق والتجربة
-Scalar: http://localhost:5295/scalar/v1
+- Base URL: http://localhost:5295
+- API Docs (Scalar): http://localhost:5295/scalar/v1
 
-## الـ Endpoint
-GET /api/facilities/nearby
+## Requirements
 
-- lat: خط العرض (مطلوب)
-- lng: خط الطول (مطلوب)
-- radiusMeters: نصف القطر بالمتر من 1 إلى 20000 (الافتراضي 5000)
-- type: hospital أو doctor (الافتراضي hospital)
+- .NET 10 SDK (or .NET 8+)
+- Internet connection (data is fetched from the Overpass API)
 
-مثال:
+## Setup
+
+cd backend/FirstAidApi
+dotnet run
+
+Then open http://localhost:5295/scalar/v1 in the browser.
+
+## Endpoints
+
+### GET /api/facilities/nearby
+
+Query parameters:
+- lat (required): latitude
+- lng (required): longitude
+- radiusMeters (optional, 1 to 20000, default 5000)
+- type (optional, hospital or doctor, default hospital)
+
+Example:
 http://localhost:5295/api/facilities/nearby?lat=24.0889&lng=32.8998&type=hospital
 
-## ملاحظات
-- البيانات من OpenStreetMap، وممكن تكون ناقصة (العناوين وأرقام التليفون غالباً فاضية في أسوان).
-- سيرفر Overpass العام ممكن يرجع 502 وقت الازدحام، والكود بيعيد المحاولة تلقائياً.
-- النتايج بتتخزن في الكاش 10 دقايق.
-- ملف sample-response.json فيه مثال لرد ناجح.
+Response: list of facilities sorted by distance (name, type, address, phone, lat, lng, distanceMeters).
 
-## الأخطاء
-- 400 Bad Request: إحداثيات أو نصف قطر غلط.
-- 502 Bad Gateway: Overpass مش متاح حالياً.
+## Notes
+
+- Data comes from OpenStreetMap, so some fields (address, phone) may be empty, especially in Aswan.
+- The public Overpass server may return 502 when busy. The API retries automatically.
+- Results are cached in memory for 10 minutes.
+- See sample-response.json for an example successful response.
+
+## Errors
+
+- 400 Bad Request: invalid coordinates or radius.
+- 502 Bad Gateway: Overpass service unavailable.
