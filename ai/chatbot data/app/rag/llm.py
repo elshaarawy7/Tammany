@@ -202,12 +202,12 @@ class GeminiLLMProvider(LLMProvider):
         self.model_name = model
         self.timeout = timeout
 
-    async def generate(
+   async def generate(
         self,
         messages: list[ChatTurn],
         *,
         temperature: float = 0.15,
-        max_tokens: int = 850,
+        max_tokens: int = 2048,
     ) -> LLMResult:
         started = time.perf_counter()
         system_parts = [m.content for m in messages if m.role == "system"]
@@ -223,23 +223,31 @@ class GeminiLLMProvider(LLMProvider):
             "contents": contents,
             "generationConfig": {
                 "temperature": temperature,
-                "maxOutputTokens": max_tokens,
+                "maxOutputTokens": max(max_tokens, 2048),
+                "thinkingConfig": {"thinkingBudget": 0},
             },
         }
         if system_parts:
             payload["system_instruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, params={"key": self.api_key}, json=payload)
-        except httpx.HTTPError as exc:
+        response = None
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            for _ in range(2):
+                try:
+                    response = await client.post(url, params={"key": self.api_key}, json=payload)
+                    break
+                except httpx.HTTPError as exc:
+                    last_exc = exc
+
+        if response is None:
             raise ApiError(
                 503,
                 "AI_SERVICE_UNAVAILABLE",
                 "Could not connect to Gemini API.",
                 "Check network connectivity and try again.",
-            ) from exc
+            ) from last_exc
 
         if response.status_code >= 400:
             raise ApiError(
@@ -252,7 +260,9 @@ class GeminiLLMProvider(LLMProvider):
         data = response.json()
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content", {}).get("parts") if candidates else []) or []
-        content = "".join(p.get("text", "") for p in parts).strip()
+        content = "".join(
+            p.get("text", "") for p in parts if not p.get("thought")
+        ).strip()
         if not content:
             raise ApiError(
                 502,
