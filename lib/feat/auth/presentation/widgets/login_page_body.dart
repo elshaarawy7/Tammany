@@ -106,7 +106,7 @@ class _LoginPageBodyState extends State<LoginPageBody> {
                           _isPasswordVisible = !_isPasswordVisible;
                         });
                       },
-                      validator: AppValidators.password
+                      validator: AppValidators.password,
                     ),
                     const Gap(8),
                     Align(
@@ -201,9 +201,9 @@ class _LoginPageBodyState extends State<LoginPageBody> {
                           ),
                         ],
                       ),
-                    ), 
+                    ),
 
-                    Gap(20), 
+                    Gap(20),
 
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
