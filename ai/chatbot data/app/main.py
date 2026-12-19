@@ -17,7 +17,6 @@ from app.routers import chat
 
 logger = logging.getLogger("tammany.startup")
 
-# Make startup / auto-ingest progress visible in the server log (same style as tammany.chat).
 for _name in ("tammany.startup", "tammany.ingest"):
     _log = logging.getLogger(_name)
     if not _log.handlers:
@@ -65,10 +64,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Tammany Medical AI Chatbot & RAG API", lifespan=lifespan)
 
+allow_credentials = "*" not in settings.CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -81,4 +82,4 @@ app.include_router(chat.router, prefix=API_V1_PREFIX)
 
 @app.get("/health", tags=["Health"])
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "tammany-medical-ai"}
+    return {"status": "ok", "service": "tammany-medical-ai", "env": settings.APP_ENV}

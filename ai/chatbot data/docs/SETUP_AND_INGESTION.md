@@ -1,11 +1,13 @@
-# Tammany Medical AI Chatbot — Setup & Knowledge Base Ingestion Guide
+# Tammany Medical AI Chatbot — Setup, Qdrant Cloud Migration & Deployment Guide
 
 ## 1. Prerequisites
 
-- **Python**: 3.14+ (project tested on Python 3.14.6)
-- **Ollama** (for local offline-capable embeddings & LLM inference) — OR an API key for **Google Gemini** / **OpenAI-compatible** provider.
+- **Python**: 3.12+ (tested on Python 3.14.6)
+- **Google Gemini API Key**: Created in Google AI Studio (`GEMINI_API_KEY`)
+- **Qdrant Cloud Cluster**: Cluster URL (`QDRANT_URL`) and API Key (`QDRANT_API_KEY`)
+- *(Optional fallback)* **Ollama** locally or remotely if using `AI_PROVIDER=ollama` / `EMBEDDING_PROVIDER=ollama`
 
-## 2. AI Backend Setup (`ai/chatbot data/`)
+## 2. Backend Setup (`ai/chatbot data/`)
 
 ```powershell
 cd "ai\chatbot data"
@@ -15,68 +17,70 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-Generate a 64-character `JWT_SECRET_KEY` and place it in `.env`:
+Generate a 64-character `JWT_SECRET_KEY`:
 ```powershell
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-### Pulling Local Ollama Models (Default Provider)
+Configure `.env` (kept private locally — never commit `.env` or expose keys to Flutter):
+- `AI_PROVIDER=gemini`
+- `GEMINI_API_KEY=<your-gemini-api-key>`
+- `GEMINI_CHAT_MODEL=gemini-2.5-flash`
+- `EMBEDDING_PROVIDER=bge_m3_onnx` *(runs 1024-d `Xenova/bge-m3` INT8 ONNX locally without Ollama; requires ~1.5-2 GB RAM host. On 512 MB RAM tiers, set `EMBEDDING_PROVIDER=huggingface` + `HF_TOKEN=<your-hf-token>`)*
+- `QDRANT_URL=https://<your-cluster>.cloud.qdrant.io:6333`
+- `QDRANT_API_KEY=<your-qdrant-cloud-api-key>`
 
-Start the Ollama server and pull the selected embedding + chat models:
+## 3. One-Time Migration to Qdrant Cloud
+
+The repository ships 70 official health-education & first-aid articles in `data/medical_kb/documents.jsonl` plus 14,978 structured English medical Q&A items in `data/medical_kb/medical_qa_clean.json`. FastAPI **never** re-uploads data on startup. Run the migration script **once**:
+
 ```powershell
-ollama serve
-ollama pull bge-m3
-ollama pull gemma3:4b
+# Inspect source & target counts without writing
+python scripts\migrate_qdrant_to_cloud.py --dry-run
+
+# Upload all indexed chunks (preserving 1024-d bge-m3 vectors & metadata) once, safely deduplicated
+python scripts\migrate_qdrant_to_cloud.py
 ```
 
-*(Optional: to switch to Google Gemini or OpenAI-compatible APIs instead of Ollama, set `AI_PROVIDER=gemini` + `GEMINI_API_KEY=...` or `AI_PROVIDER=openai_compatible` + `OPENAI_API_KEY=...` in `.env` without modifying any code.)*
-
-## 3. Medical Knowledge Base Ingestion
-
-The ingestion script fetches official health education articles from **WHO (Arabic & English)**, **MedlinePlus**, **NHS**, and **CDC**, cleans boilerplate HTML, preserves exact source URLs, deduplicates by SHA-256 content hash, splits text into section-aware chunks, embeds them, and persists vectors into embedded **Qdrant** (`data/qdrant_db/`).
-
+If running from a fresh Git clone that does not have local `data/qdrant_db/`:
 ```powershell
-# 1) Fetch live official medical sources and index into Qdrant:
-python scripts\ingest_medical_kb.py --fetch-live
+python scripts\migrate_qdrant_to_cloud.py --from-jsonl data\medical_kb\documents.jsonl
+```
 
-# 2) Re-index from previously fetched JSONL (skips unchanged documents automatically):
-python scripts\ingest_medical_kb.py --from-jsonl data\medical_kb\documents.jsonl
-
-# 3) Force full rebuild after switching embedding models:
-python scripts\ingest_medical_kb.py --from-jsonl data\medical_kb\documents.jsonl --force-reindex
-
-# 4) Add or update a single verified medical URL incrementally:
+To incrementally ingest `medical_qa_clean.json` or add a single medical URL locally:
+```powershell
+python scripts\ingest_medical_kb.py --from-qa-json data\medical_kb\medical_qa_clean.json
 python scripts\ingest_medical_kb.py --add-url https://medlineplus.gov/asthma.html --doc-id mpl_asthma --title "Asthma - MedlinePlus" --org MedlinePlus --lang en --category chronic
-
-# 5) Offline sample fallback (ONLY if internet/live sources are unavailable):
-python scripts\ingest_medical_kb.py --sample-fallback
 ```
 
-## 4. Running the Backend Server
-
-> **Important:** When using embedded local Qdrant (`QDRANT_PATH`), run Uvicorn with a single worker (`--workers 1`) to avoid file lock contention. For multi-worker deployments, run a standalone Qdrant server and set `QDRANT_URL` in `.env`.
+## 4. Running Locally & Verifying Tests
 
 ```powershell
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-- Swagger Docs: `http://127.0.0.1:8000/docs`
-- Chat Status Check: `http://127.0.0.1:8000/api/v1/chat/status`
-
-## 5. Client Connection Notes
-
-Once the server is running on port `8000`, mobile/web clients connect to:
-- **Local Desktop / Web / iOS Simulator**: `http://127.0.0.1:8000/api/v1/chat/*`
-- **Android Emulator**: `http://10.0.2.2:8000/api/v1/chat/*`
-- **Health Check**: `GET /health` and `GET /api/v1/chat/status` (see [API Documentation](API_DOCUMENTATION.md) for request/response schemas and `Bearer` JWT / `X-Chat-Session-Id` scoping).
-
-## 6. Running Automated Tests & Benchmarks
-
-```powershell
-# AI backend unit + integration tests (uses temporary SQLite & in-memory Qdrant)
-cd "ai\chatbot data"
+# Run full automated test suite (existing + Gemini SDK + Qdrant Cloud + migration tests)
 pytest -v
 
-# Reproducible RAG & LLM evaluation benchmark
-python eval\run_evaluation.py --embed-models bge-m3 nomic-embed-text --llm-models gemma3:4b qwen2.5:3b llama3.2:3b qwen2.5-coder:7b
+# Start FastAPI server
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips="*"
 ```
+
+Verify readiness:
+- Health: `http://127.0.0.1:8000/health`
+- Status: `http://127.0.0.1:8000/api/v1/chat/status` (confirm `"ragReady": true`, `"indexedChunks": 823`, `"vectorStoreMode": "qdrant_cloud"`, `"aiConfigured": true`)
+- Swagger Docs: `http://127.0.0.1:8000/docs`
+
+## 5. Online HTTPS Deployment (Docker / Cloud Platforms)
+
+This folder includes a production [Dockerfile](../Dockerfile) ready for **Railway**, **Google Cloud Run**, **Render (2 GB+ instance)**, **Hugging Face Spaces**, or any Docker VPS:
+
+```bash
+# Build & test container locally
+docker build -t tammany-medical-ai .
+docker run --rm -p 8000:8000 --env-file .env tammany-medical-ai
+```
+
+### Deployment Checklist
+1. **Set Backend Secrets Only on Host Dashboard** (`GEMINI_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `JWT_SECRET_KEY`). Never embed them in Flutter code.
+2. **Use Persistent Database on Ephemeral Containers**: Set `DATABASE_URL=postgresql://...` (managed Postgres such as Neon / Supabase / Railway Postgres) so conversation history persists across redeploys.
+3. **Keep `--workers 1`**: Keeps the synchronized BM25 lexical index consistent inside one worker process (`Dockerfile` configures this automatically).
+4. **Memory Sizing**: `bge_m3_onnx` (`onnx/model_int8.onnx`) is `542 MB` on disk and needs `>= 1.5–2 GB` container RAM (`--memory=2Gi` on Cloud Run / Starter+ plans). For `512 MB` free tiers, set `EMBEDDING_PROVIDER=huggingface` and `HF_TOKEN=...`.
+5. **Connect Flutter Client over HTTPS**: Point the Flutter app to the deployed HTTPS base URL (`--dart-define=AI_BASE_URL=https://your-service.example.com`) so all `/api/v1/chat/*` calls reach this backend cleanly without localhost.

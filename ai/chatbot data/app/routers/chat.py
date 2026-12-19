@@ -80,14 +80,24 @@ def _to_citation_schemas(raw_citations: list[dict]) -> list[CitationSchema]:
 @router.get("/status", response_model=ChatStatusResponse)
 def chat_status(pipeline: MedicalRagPipeline = Depends(get_rag_pipeline)) -> ChatStatusResponse:
     chunks = pipeline.vector_store.count_chunks()
+    provider = pipeline.llm.provider_name
+    if provider == "gemini":
+        ai_configured = bool(settings.GEMINI_API_KEY)
+    elif provider == "openai_compatible":
+        ai_configured = bool(settings.OPENAI_API_KEY)
+    else:
+        ai_configured = True
+
     return ChatStatusResponse(
         status="ok",
         ragReady=chunks > 0,
         indexedChunks=chunks,
-        aiProvider=pipeline.llm.provider_name,
+        aiProvider=provider,
         chatModel=pipeline.llm.model_name,
+        aiConfigured=ai_configured,
         embeddingProvider=settings.EMBEDDING_PROVIDER,
         embeddingModel=pipeline.embedder.model_name,
+        vectorStoreMode=pipeline.vector_store.storage_mode,
         similarityThreshold=settings.RAG_SIMILARITY_THRESHOLD,
         requireAuth=settings.CHAT_REQUIRE_AUTH,
     )

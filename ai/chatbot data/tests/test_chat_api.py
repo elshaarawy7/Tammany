@@ -157,12 +157,18 @@ def _make_user_token(user_id: int, email: str) -> str:
 
 def test_chat_status_reports_indexed_chunks(api_client):
     client, _, _ = api_client
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
     resp = client.get("/api/v1/chat/status")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ragReady"] is True
     assert body["indexedChunks"] == 3
     assert body["chatModel"] == "mock-medical-llm"
+    assert "vectorStoreMode" in body
+    assert "aiConfigured" in body
 
 
 def test_arabic_and_followup_conversation_context(api_client):
@@ -417,56 +423,56 @@ def test_startup_auto_ingest_populates_empty_store(monkeypatch, tmp_path):
     app.state.rag_pipeline = None
 
 
-def _patch_gemini_http(monkeypatch, responses):
-    """Make GeminiEmbeddingProvider talk to a scripted in-process transport."""
-    import httpx
-
+def _make_stub_gemini_embed_client(outcomes: list[object], monkeypatch):
+    """Stub the official google-genai SDK embed_content async method with no-op sleep."""
+    from types import SimpleNamespace
     import app.rag.embeddings as emb_module
 
     calls = {"n": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        item = responses[min(calls["n"], len(responses) - 1)]
+    async def _embed_content(**_kwargs):
+        idx = min(calls["n"], len(outcomes) - 1)
         calls["n"] += 1
-        return item
-
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        emb_module.httpx,
-        "AsyncClient",
-        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
-    )
+        outcome = outcomes[idx]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return SimpleNamespace(embeddings=[SimpleNamespace(values=outcome)])
 
     async def _no_sleep(_seconds):
         return None
 
     monkeypatch.setattr(emb_module.asyncio, "sleep", _no_sleep)
-    return calls
+    client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(embed_content=_embed_content)))
+    return client, calls
 
 
-def test_gemini_embeddings_retry_on_rate_limit_and_accept_both_shapes(monkeypatch):
-    import httpx
+def test_gemini_embeddings_retry_on_rate_limit_and_normalize(monkeypatch):
+    from google.genai import errors as genai_errors
 
-    calls = _patch_gemini_http(
-        monkeypatch,
+    client, calls = _make_stub_gemini_embed_client(
         [
-            httpx.Response(429, json={"error": "rate limited"}),
-            httpx.Response(200, json={"embeddings": [{"values": [3.0, 4.0]}]}),
-            httpx.Response(200, json={"embedding": {"values": [0.0, 2.0]}}),
+            genai_errors.APIError(429, {"error": {"message": "rate limited"}}),
+            [3.0, 4.0],
+            [0.0, 2.0],
         ],
+        monkeypatch,
     )
-    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2")
-    vectors = asyncio.run(provider.embed_texts(["a", "b"]))
+    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2", client=client)
+    vectors = asyncio.run(provider.embed_texts(["a"]))
+    vec_b = asyncio.run(provider.embed_texts(["b"]))
     assert calls["n"] == 3  # one retry after the 429
     assert vectors[0] == pytest.approx([0.6, 0.8])
-    assert vectors[1] == pytest.approx([0.0, 1.0])
+    assert vec_b[0] == pytest.approx([0.0, 1.0])
 
 
 def test_gemini_embeddings_give_up_after_repeated_rate_limits(monkeypatch):
-    import httpx
+    from google.genai import errors as genai_errors
 
-    _patch_gemini_http(monkeypatch, [httpx.Response(429, json={})])
-    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2")
+    client, _ = _make_stub_gemini_embed_client(
+        [genai_errors.APIError(429, {"error": {"message": "rate limited"}})],
+        monkeypatch,
+    )
+    provider = GeminiEmbeddingProvider(api_key="test-key", model="gemini-embedding-2", client=client)
     with pytest.raises(ApiError) as exc:
         asyncio.run(provider.embed_texts(["a"]))
     assert exc.value.error_type == "EMBEDDING_ERROR"

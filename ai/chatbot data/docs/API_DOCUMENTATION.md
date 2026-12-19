@@ -30,10 +30,12 @@ Returns non-sensitive RAG pipeline health, indexed vector count, and active mode
   "status": "ok",
   "ragReady": true,
   "indexedChunks": 823,
-  "aiProvider": "ollama",
-  "chatModel": "gemma3:4b",
-  "embeddingProvider": "ollama",
-  "embeddingModel": "bge-m3",
+  "aiProvider": "gemini",
+  "chatModel": "gemini-2.5-flash",
+  "aiConfigured": true,
+  "embeddingProvider": "bge_m3_onnx",
+  "embeddingModel": "BAAI/bge-m3",
+  "vectorStoreMode": "qdrant_cloud",
   "similarityThreshold": 0.48,
   "requireAuth": false
 }
@@ -80,8 +82,8 @@ Processes a user medical question through language detection, safety triage, hyb
       "score": 0.7812
     }
   ],
-  "modelUsed": "gemma3:4b",
-  "providerUsed": "ollama",
+  "modelUsed": "gemini-2.5-flash",
+  "providerUsed": "gemini",
   "latencyMs": 1840,
   "createdAt": "2026-12-17T19:20:00.123456Z"
 }

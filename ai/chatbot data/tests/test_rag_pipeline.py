@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 import sys
 
@@ -13,7 +14,7 @@ from app.rag.arabic_nlp import (
 )
 from app.rag.chunker import MedicalDocument, chunk_medical_document, compute_sha256
 from app.rag.embeddings import EmbeddingProvider
-from app.rag.ingest import index_documents
+from app.rag.ingest import index_documents, load_all_medical_corpora, load_qa_json
 from app.rag.llm import ChatTurn, LLMProvider, LLMResult
 from app.rag.pipeline import MedicalRagPipeline
 from app.rag.safety import assess_safety
@@ -182,4 +183,112 @@ def test_rag_pipeline_strips_hallucinated_citations_and_handles_out_of_kb():
     assert out_res.insufficient_evidence is True
     assert out_res.citations == []
     assert "could not find sufficient" in out_res.answer.lower()
+    store.close()
+
+
+def test_load_qa_json_and_bm25_on_demand_retrieve(tmp_path: Path):
+    qa_path = tmp_path / "medical_qa_sample.json"
+    qa_path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "QA_00001",
+                    "language": "en",
+                    "specialty": "First Aid",
+                    "urgency_level": "Moderate",
+                    "question": "How to treat heat exhaustion?",
+                    "content": "Move to a cool place, loosen tight clothes, and sip cool water.",
+                    "source_name": "MPlusHealthTopics",
+                    "source_url": "https://medlineplus.gov/heatillness.html",
+                },
+                {
+                    # Duplicate content should be deduplicated by content_sha256.
+                    "id": "QA_00002",
+                    "language": "en",
+                    "specialty": "First Aid",
+                    "urgency_level": "Informational",
+                    "question": "How to treat heat exhaustion?",
+                    "content": "Move to a cool place, loosen tight clothes, and sip cool water.",
+                    "source_name": "MPlusHealthTopics",
+                    "source_url": "https://medlineplus.gov/heatillness.html",
+                },
+                {
+                    # Invalid row missing source_url must be skipped safely.
+                    "id": "QA_00003",
+                    "language": "en",
+                    "question": "Invalid entry",
+                    "content": "Missing URL",
+                    "source_url": "",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    docs = load_qa_json(qa_path)
+    assert len(docs) == 1
+    assert docs[0].doc_id == "QA_00001"
+    assert docs[0].category == "first_aid"
+    assert docs[0].url == "https://medlineplus.gov/heatillness.html"
+
+    jsonl_path = tmp_path / "docs.jsonl"
+    jsonl_path.write_text(
+        json.dumps(
+            {
+                "doc_id": "who_burns",
+                "title": "Burns",
+                "url": "https://www.who.int/burns",
+                "source_org": "WHO",
+                "language": "en",
+                "category": "first_aid",
+                "text": "## First Aid\nCool minor burns under cool running water for 20 minutes.",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    merged = load_all_medical_corpora(jsonl_path=jsonl_path, qa_json_path=qa_path)
+    assert {d.doc_id for d in merged} == {"who_burns", "QA_00001"}
+
+    # Add two more docs so BM25 IDF is positive (N=4) and verify client.retrieve() on BM25-only hit.
+    extra_docs = [
+        MedicalDocument(
+            doc_id="extra_diabetes",
+            title="Diabetes",
+            url="https://www.who.int/diabetes",
+            source_org="WHO",
+            language="en",
+            category="chronic",
+            text="## Overview\nMonitor blood glucose levels regularly and follow balanced nutrition.",
+            fetched_at="",
+            content_sha256=compute_sha256("diabetes"),
+        ),
+        MedicalDocument(
+            doc_id="extra_asthma",
+            title="Asthma",
+            url="https://www.who.int/asthma",
+            source_org="WHO",
+            language="en",
+            category="chronic",
+            text="## Overview\nAsthma causes airway inflammation and wheezing episodes.",
+            fetched_at="",
+            content_sha256=compute_sha256("asthma"),
+        ),
+    ]
+    store = QdrantMedicalVectorStore(collection_name="test_bm25_retrieve", in_memory=True)
+    embedder = FakeKeywordEmbedder()
+    chunks = [c for d in [*merged, *extra_docs] for c in chunk_medical_document(d, min_chunk_chars=20)]
+    vecs = asyncio.run(embedder.embed_texts([c.embed_text for c in chunks]))
+    store.upsert_chunks(chunks, vecs)
+
+    # Query vector aligns with burns, while BM25 query targets heat exhaustion (`QA_00001` only in BM25 top hit).
+    burn_vec = asyncio.run(embedder.embed_query("burns"))
+    hits = store.search(
+        query_vector=burn_vec,
+        query_text_for_bm25="heat exhaustion",
+        top_k=5,
+        fetch_k=1,
+        hybrid_alpha=0.5,
+    )
+    assert any(h.doc_id == "QA_00001" and "heat exhaustion" in h.title.lower() for h in hits)
     store.close()
