@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
@@ -153,7 +154,14 @@ async def index_documents(
 
         for start in range(0, len(chunks_to_index), batch_size):
             batch = chunks_to_index[start : start + batch_size]
-            vectors = await emb.embed_texts([chunk.embed_text for chunk in batch])
+            try:
+                vectors = await emb.embed_texts([chunk.embed_text for chunk in batch])
+            except Exception:
+                # A document can span two batches. Drop any half-indexed document from the failed
+                # batch so that a later retry re-indexes it completely instead of skipping it.
+                for doc_id in {chunk.doc_id for chunk in batch}:
+                    store.delete_document_chunks(doc_id)
+                raise
             summary.total_chunks_upserted += store.upsert_chunks(batch, vectors)
 
         summary.total_chunks_in_store = store.count_chunks()
@@ -163,27 +171,60 @@ async def index_documents(
             store.close()
 
 
+# Emergency / first-aid sources are indexed first so a partial index is already useful.
+PRIORITY_SOURCES = ("WHO", "NHS", "CDC", "MedlinePlus", "MPlusHealthTopics")
+
+
+def prioritise_documents(documents: list[MedicalDocument]) -> list[MedicalDocument]:
+    rank = {name: index for index, name in enumerate(PRIORITY_SOURCES)}
+    return sorted(documents, key=lambda doc: rank.get(doc.source_org, len(rank)))
+
+
 async def ensure_corpus_indexed(
     *,
     embedder: EmbeddingProvider,
     vector_store: QdrantMedicalVectorStore,
     corpus_path: Path = DEFAULT_CORPUS_PATH,
     cfg: Settings = settings,
+    max_rounds: int = 60,
+    retry_delay_seconds: float = 300.0,
 ) -> IngestionSummary | None:
     """Index the bundled corpus into an already-open vector store.
 
     Safe to run on every startup: documents whose content hash is already indexed are skipped,
-    so a restart after a partial or failed run simply continues. Never raises; failures are logged.
+    so a restart or a retry simply continues where it stopped. If the embedding service fails
+    (for example Gemini free-tier rate limits), wait and try again for up to ``max_rounds`` rounds.
+    Never raises; failures are logged.
     """
     try:
         docs = load_documents_jsonl(corpus_path)
-        if not docs:
-            logger.warning("Auto-ingest skipped: no documents found at %s", corpus_path)
-            return None
-        logger.info("Auto-ingest started: %d documents", len(docs))
-        summary = await index_documents(
-            docs, embedder=embedder, vector_store=vector_store, cfg=cfg
-        )
+    except Exception:
+        logger.exception("Auto-ingest failed: could not read %s", corpus_path)
+        return None
+    if not docs:
+        logger.warning("Auto-ingest skipped: no documents found at %s", corpus_path)
+        return None
+
+    docs = prioritise_documents(docs)
+    logger.info("Auto-ingest started: %d documents", len(docs))
+    for round_no in range(1, max_rounds + 1):
+        try:
+            summary = await index_documents(
+                docs, embedder=embedder, vector_store=vector_store, cfg=cfg
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Auto-ingest round %d/%d failed", round_no, max_rounds)
+            if round_no == max_rounds:
+                break
+            logger.warning(
+                "Auto-ingest paused; continuing in %.0f seconds (indexed chunks so far: %s)",
+                retry_delay_seconds,
+                _safe_count(vector_store),
+            )
+            await asyncio.sleep(retry_delay_seconds)
+            continue
         logger.info(
             "Auto-ingest finished: new=%d updated=%d skipped=%d chunks_in_store=%d",
             summary.indexed_docs,
@@ -192,6 +233,12 @@ async def ensure_corpus_indexed(
             summary.total_chunks_in_store,
         )
         return summary
+    logger.error("Auto-ingest gave up after %d rounds; it will continue on the next restart", max_rounds)
+    return None
+
+
+def _safe_count(vector_store: QdrantMedicalVectorStore) -> int | str:
+    try:
+        return vector_store.count_chunks()
     except Exception:
-        logger.exception("Auto-ingest failed; it will be retried on the next restart")
-        return None
+        return "unknown"
