@@ -23,7 +23,7 @@ Conversation history is stored in SQLite on the same Volume.
 | `AI_PROVIDER` | `gemini` |
 | `EMBEDDING_PROVIDER` | `gemini` |
 | `GEMINI_API_KEY` | your key |
-| `GEMINI_CHAT_MODEL` | `gemini-3.8-flash` |
+| `GEMINI_CHAT_MODEL` | `gemini-2.5-flash` |
 | `GEMINI_EMBED_MODEL` | `gemini-embedding-2` |
 | `AUTO_INGEST_ON_STARTUP` | `true` |
 | `DATABASE_URL` | `sqlite:////data/medical_ai.db` |
