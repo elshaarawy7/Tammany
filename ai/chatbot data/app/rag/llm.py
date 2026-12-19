@@ -202,7 +202,7 @@ class GeminiLLMProvider(LLMProvider):
         self.model_name = model
         self.timeout = timeout
 
-   async def generate(
+    async def generate(
         self,
         messages: list[ChatTurn],
         *,
