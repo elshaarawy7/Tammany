@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import logging
 import time
 from typing import Literal
 
@@ -230,9 +231,19 @@ class GeminiLLMProvider(LLMProvider):
             payload["system_instruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
+        # Gemini 3.x "thinks" by default and thought tokens count against maxOutputTokens, so a small
+        # limit cuts the visible answer off mid-way. Keep thinking low and leave room for the answer.
+        if self.model_name.startswith("gemini-3"):
+            payload["generationConfig"]["maxOutputTokens"] = max(max_tokens, 4096)
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
+
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 response = await client.post(url, params={"key": self.api_key}, json=payload)
+                if response.status_code == 400 and "thinkingConfig" in payload["generationConfig"]:
+                    # This model rejected the thinking setting: retry once without it.
+                    del payload["generationConfig"]["thinkingConfig"]
+                    response = await client.post(url, params={"key": self.api_key}, json=payload)
         except httpx.HTTPError as exc:
             raise ApiError(
                 503,
@@ -253,6 +264,10 @@ class GeminiLLMProvider(LLMProvider):
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content", {}).get("parts") if candidates else []) or []
         content = "".join(p.get("text", "") for p in parts).strip()
+        if candidates and candidates[0].get("finishReason") == "MAX_TOKENS":
+            logging.getLogger("tammany.llm").warning(
+                "Gemini answer was cut off at the token limit (model=%s)", self.model_name
+            )
         if not content:
             raise ApiError(
                 502,

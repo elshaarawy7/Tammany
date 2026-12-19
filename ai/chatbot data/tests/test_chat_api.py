@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -373,7 +374,13 @@ def test_ensure_corpus_indexed_never_raises(tmp_path):
         corpus = tmp_path / "docs.jsonl"
         _tiny_corpus(corpus)
         assert asyncio.run(
-            ensure_corpus_indexed(embedder=BrokenEmbedder(), vector_store=store, corpus_path=corpus)
+            ensure_corpus_indexed(
+                embedder=BrokenEmbedder(),
+                vector_store=store,
+                corpus_path=corpus,
+                max_rounds=2,
+                retry_delay_seconds=0,
+            )
         ) is None
     finally:
         store.close()
@@ -463,3 +470,83 @@ def test_gemini_embeddings_give_up_after_repeated_rate_limits(monkeypatch):
     with pytest.raises(ApiError) as exc:
         asyncio.run(provider.embed_texts(["a"]))
     assert exc.value.error_type == "EMBEDDING_ERROR"
+
+
+def test_gemini_3_chat_keeps_room_for_answer_and_falls_back(monkeypatch):
+    import httpx
+
+    import app.rag.llm as llm_module
+    from app.rag.llm import ChatTurn, GeminiLLMProvider as GeminiLLM
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body["generationConfig"])
+        if "thinkingConfig" in body["generationConfig"] and len(seen) == 1:
+            return httpx.Response(400, json={"error": "unknown field"})
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": "full answer"}]}}]}
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    llm = GeminiLLM(api_key="k", model="gemini-3.8-flash")
+    result = asyncio.run(llm.generate([ChatTurn(role="user", content="hi")], max_tokens=650))
+    assert result.text == "full answer"
+    assert seen[0]["maxOutputTokens"] >= 4096
+    assert seen[0]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in seen[1]  # retried without the rejected setting
+
+    seen.clear()
+    older = GeminiLLM(api_key="k", model="gemini-2.5-flash")
+    asyncio.run(older.generate([ChatTurn(role="user", content="hi")], max_tokens=650))
+    assert seen[0]["maxOutputTokens"] == 650 and "thinkingConfig" not in seen[0]
+
+
+def test_ensure_corpus_indexed_retries_until_embedding_recovers(tmp_path):
+    corpus = tmp_path / "docs.jsonl"
+    _tiny_corpus(corpus)
+    store = QdrantMedicalVectorStore(collection_name="auto_ingest_retry", in_memory=True)
+    try:
+        class FlakyEmbedder(MockEmbedder):
+            calls = 0
+
+            async def embed_texts(self, texts):
+                FlakyEmbedder.calls += 1
+                if FlakyEmbedder.calls <= 2:
+                    raise RuntimeError("429 rate limited")
+                return await super().embed_texts(texts)
+
+        summary = asyncio.run(
+            ensure_corpus_indexed(
+                embedder=FlakyEmbedder(),
+                vector_store=store,
+                corpus_path=corpus,
+                max_rounds=5,
+                retry_delay_seconds=0,
+            )
+        )
+        assert summary is not None
+        assert store.count_chunks() > 0
+        assert FlakyEmbedder.calls >= 3
+    finally:
+        store.close()
+
+
+def test_priority_sources_are_indexed_first():
+    from app.rag.ingest import prioritise_documents
+
+    def doc(doc_id, org):
+        return MedicalDocument(
+            doc_id=doc_id, title=doc_id, url="https://x", source_org=org, language="en",
+            category="c", text="t", fetched_at="2026-01-01T00:00:00Z",
+            content_sha256=compute_sha256(doc_id),
+        )
+
+    ordered = prioritise_documents([doc("a", "NINDS"), doc("b", "NHS"), doc("c", "WHO"), doc("d", "CDC")])
+    assert [d.source_org for d in ordered] == ["WHO", "NHS", "CDC", "NINDS"]
