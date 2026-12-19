@@ -88,7 +88,9 @@ class ChatStatusResponse(BaseModel):
     indexedChunks: int
     aiProvider: str
     chatModel: str
+    aiConfigured: bool = True
     embeddingProvider: str
     embeddingModel: str
+    vectorStoreMode: str = "local_qdrant"
     similarityThreshold: float
     requireAuth: bool

@@ -1,9 +1,11 @@
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
+import re
 
 import httpx
 
@@ -17,7 +19,13 @@ from app.rag.vector_store import QdrantMedicalVectorStore, create_vector_store
 logger = logging.getLogger("tammany.ingest")
 
 DEFAULT_CORPUS_PATH = BASE_DIR / "data" / "medical_kb" / "documents.jsonl"
+DEFAULT_QA_CORPUS_PATH = BASE_DIR / "data" / "medical_kb" / "medical_qa_clean.json"
 SAMPLE_FALLBACK_PATH = BASE_DIR / "data" / "medical_kb" / "sample_fallback.jsonl"
+
+_WHITESPACE_RE = re.compile(r"\s+")
+
+# Emergency / first-aid sources are indexed first so a partial index is already useful.
+PRIORITY_SOURCES = ("WHO", "NHS", "CDC", "MedlinePlus", "MPlusHealthTopics")
 
 
 @dataclass
@@ -30,6 +38,11 @@ class IngestionSummary:
     total_chunks_upserted: int = 0
     total_chunks_in_store: int = 0
     failures: list[str] | None = None
+
+
+def _normalize_qa_category(raw_specialty: str | None) -> str:
+    cleaned = (raw_specialty or "general").strip().lower()
+    return re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_") or "general"
 
 
 def fetch_official_corpus(
@@ -119,6 +132,100 @@ def load_documents_jsonl(path: Path) -> list[MedicalDocument]:
     return docs
 
 
+def load_qa_json(path: Path = DEFAULT_QA_CORPUS_PATH) -> list[MedicalDocument]:
+    """Load structured medical Q&A JSON arrays into deduplicated MedicalDocument records."""
+    if not path.exists():
+        return []
+    raw_items = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw_items, list):
+        raise ValueError(f"Expected JSON array in {path}")
+
+    docs: list[MedicalDocument] = []
+    seen_doc_ids: set[str] = set()
+    seen_hashes: set[str] = set()
+
+    for idx, item in enumerate(raw_items, start=1):
+        if not isinstance(item, dict):
+            continue
+        doc_id = str(item.get("id") or item.get("doc_id") or f"QA_{idx:05d}").strip()
+        question = _WHITESPACE_RE.sub(" ", str(item.get("question") or item.get("title") or "")).strip()
+        content = _WHITESPACE_RE.sub(" ", str(item.get("content") or item.get("answer") or "")).strip()
+        source_url = str(item.get("source_url") or item.get("url") or "").strip()
+        source_org = str(item.get("source_name") or item.get("source_org") or "MedicalKB").strip()
+        language = str(item.get("language") or "en").strip().lower()
+        category = _normalize_qa_category(item.get("specialty") or item.get("category"))
+
+        if not doc_id or not question or not content or not source_url:
+            continue
+        if doc_id in seen_doc_ids:
+            continue
+
+        body_text = f"## {question}\n\n{content}"
+        content_hash = compute_sha256(body_text)
+        if content_hash in seen_hashes:
+            continue
+
+        seen_doc_ids.add(doc_id)
+        seen_hashes.add(content_hash)
+        docs.append(
+            MedicalDocument(
+                doc_id=doc_id,
+                title=question,
+                url=source_url,
+                source_org=source_org,
+                language="ar" if language == "ar" else "en",
+                category=category,
+                text=body_text,
+                fetched_at=str(item.get("fetched_at") or ""),
+                content_sha256=content_hash,
+            )
+        )
+    return docs
+
+
+def load_all_medical_corpora(
+    *,
+    jsonl_path: Path = DEFAULT_CORPUS_PATH,
+    qa_json_path: Path | None = DEFAULT_QA_CORPUS_PATH,
+) -> list[MedicalDocument]:
+    """Load curated JSONL corpus and optional QA JSON corpus without duplicate doc_ids/hashes."""
+    merged: list[MedicalDocument] = []
+    seen_ids: set[str] = set()
+    seen_hashes: set[str] = set()
+
+    for doc in load_documents_jsonl(jsonl_path):
+        if doc.doc_id not in seen_ids and doc.content_sha256 not in seen_hashes:
+            seen_ids.add(doc.doc_id)
+            seen_hashes.add(doc.content_sha256)
+            merged.append(doc)
+
+    if qa_json_path is not None and qa_json_path.exists():
+        for doc in load_qa_json(qa_json_path):
+            if doc.doc_id not in seen_ids and doc.content_sha256 not in seen_hashes:
+                seen_ids.add(doc.doc_id)
+                seen_hashes.add(doc.content_sha256)
+                merged.append(doc)
+
+    return merged
+
+
+async def _flush_chunk_batch(
+    batch: list[DocumentChunk],
+    *,
+    embedder: EmbeddingProvider,
+    store: QdrantMedicalVectorStore,
+) -> int:
+    if not batch:
+        return 0
+    try:
+        vectors = await embedder.embed_texts([chunk.embed_text for chunk in batch])
+    except Exception:
+        for doc_id in {chunk.doc_id for chunk in batch}:
+            store.delete_document_chunks(doc_id)
+        raise
+    return store.upsert_chunks(batch, vectors)
+
+
 async def index_documents(
     documents: list[MedicalDocument],
     *,
@@ -126,53 +233,69 @@ async def index_documents(
     vector_store: QdrantMedicalVectorStore | None = None,
     cfg: Settings = settings,
     force_reindex: bool = False,
-    batch_size: int = 24,
+    batch_size: int = 48,
+    progress_callback: Callable[[int, int, int], None] | None = None,
 ) -> IngestionSummary:
-    """Chunk, embed, deduplicate, and upsert medical documents into Qdrant."""
+    """Chunk, embed, deduplicate, and upsert medical documents into Qdrant cleanly in doc-atomic batches."""
     own_store = vector_store is None
     store = vector_store or create_vector_store(cfg)
     emb = embedder or create_embedding_provider(cfg)
     summary = IngestionSummary(fetched_docs=len(documents), failures=[])
 
     try:
-        existing_hashes = {} if force_reindex else store.get_indexed_doc_hashes()
         if force_reindex and store.collection_exists():
             store.client.delete_collection(store.collection_name)
 
-        chunks_to_index: list[DocumentChunk] = []
+        existing_hashes, existing_counts = (
+            ({}, {}) if force_reindex else store.get_indexed_doc_stats()
+        )
+
+        pending_chunks: list[DocumentChunk] = []
+        processed_docs = 0
+
         for doc in documents:
+            processed_docs += 1
+            doc_chunks = chunk_medical_document(doc)
             existing_sha = existing_hashes.get(doc.doc_id)
-            if existing_sha == doc.content_sha256:
+            existing_count = existing_counts.get(doc.doc_id, 0)
+
+            if existing_sha == doc.content_sha256 and existing_count == len(doc_chunks):
                 summary.skipped_unchanged_docs += 1
                 continue
-            if existing_sha is not None:
+
+            if existing_count > 0:
                 store.delete_document_chunks(doc.doc_id)
                 summary.updated_docs += 1
             else:
                 summary.indexed_docs += 1
-            chunks_to_index.extend(chunk_medical_document(doc))
 
-        for start in range(0, len(chunks_to_index), batch_size):
-            batch = chunks_to_index[start : start + batch_size]
-            try:
-                vectors = await emb.embed_texts([chunk.embed_text for chunk in batch])
-            except Exception:
-                # A document can span two batches. Drop any half-indexed document from the failed
-                # batch so that a later retry re-indexes it completely instead of skipping it.
-                for doc_id in {chunk.doc_id for chunk in batch}:
-                    store.delete_document_chunks(doc_id)
-                raise
-            summary.total_chunks_upserted += store.upsert_chunks(batch, vectors)
+            pending_chunks.extend(doc_chunks)
+
+            if len(pending_chunks) >= batch_size:
+                summary.total_chunks_upserted += await _flush_chunk_batch(
+                    pending_chunks,
+                    embedder=emb,
+                    store=store,
+                )
+                pending_chunks.clear()
+                if progress_callback is not None:
+                    progress_callback(processed_docs, len(documents), summary.total_chunks_upserted)
+
+        if pending_chunks:
+            summary.total_chunks_upserted += await _flush_chunk_batch(
+                pending_chunks,
+                embedder=emb,
+                store=store,
+            )
+            pending_chunks.clear()
+            if progress_callback is not None:
+                progress_callback(processed_docs, len(documents), summary.total_chunks_upserted)
 
         summary.total_chunks_in_store = store.count_chunks()
         return summary
     finally:
         if own_store:
             store.close()
-
-
-# Emergency / first-aid sources are indexed first so a partial index is already useful.
-PRIORITY_SOURCES = ("WHO", "NHS", "CDC", "MedlinePlus", "MPlusHealthTopics")
 
 
 def prioritise_documents(documents: list[MedicalDocument]) -> list[MedicalDocument]:
@@ -189,13 +312,7 @@ async def ensure_corpus_indexed(
     max_rounds: int = 60,
     retry_delay_seconds: float = 300.0,
 ) -> IngestionSummary | None:
-    """Index the bundled corpus into an already-open vector store.
-
-    Safe to run on every startup: documents whose content hash is already indexed are skipped,
-    so a restart or a retry simply continues where it stopped. If the embedding service fails
-    (for example Gemini free-tier rate limits), wait and try again for up to ``max_rounds`` rounds.
-    Never raises; failures are logged.
-    """
+    """Index the bundled corpus into an already-open vector store cleanly with rate-limit retries."""
     try:
         docs = load_documents_jsonl(corpus_path)
     except Exception:

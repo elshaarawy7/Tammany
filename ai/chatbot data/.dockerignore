@@ -1,0 +1,12 @@
+.venv/
+venv/
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+__pycache__/
+*.pyc
+.pytest_cache/
+data/qdrant_db/
+eval/results/

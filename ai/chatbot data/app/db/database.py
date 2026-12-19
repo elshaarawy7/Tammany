@@ -30,9 +30,11 @@ class UTCDateTime(TypeDecorator[datetime]):
         return value
 
 
-# FastAPI runs sync endpoints in a threadpool, so a pooled connection can be used
-# from another thread than the one that opened it.
-engine = create_engine(settings.DATABASE_URL, connect_args={"check_same_thread": False})
+db_url = settings.sqlalchemy_database_url
+connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
+
+# pool_pre_ping keeps cloud PostgreSQL connections healthy after idle timeouts.
+engine = create_engine(db_url, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine)
 
 
