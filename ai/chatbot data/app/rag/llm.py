@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import logging
+import re
 import time
 from typing import Literal
 
@@ -7,6 +9,27 @@ import httpx
 
 from app.core.config import Settings, settings
 from app.core.error_handler import ApiError
+
+logger = logging.getLogger(__name__)
+
+
+def _gemini_error_detail(response: httpx.Response, api_key: str) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str):
+        return None
+
+    if api_key:
+        message = message.replace(api_key, "[REDACTED]")
+    message = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", message)
+    message = " ".join(message.split())[:500]
+    return message or None
 
 
 @dataclass(frozen=True)
@@ -250,10 +273,19 @@ class GeminiLLMProvider(LLMProvider):
             ) from last_exc
 
         if response.status_code >= 400:
+            error_detail = _gemini_error_detail(response, self.api_key)
+            logger.warning(
+                "Gemini API request failed status=%d error=%s",
+                response.status_code,
+                error_detail or "no error message returned",
+            )
+            message = f"Gemini API returned status {response.status_code}."
+            if error_detail:
+                message = f"{message} {error_detail}"
             raise ApiError(
                 502,
                 "AI_MODEL_ERROR",
-                f"Gemini API returned status {response.status_code}.",
+                message,
                 "Verify GEMINI_API_KEY and GEMINI_CHAT_MODEL.",
             )
 
