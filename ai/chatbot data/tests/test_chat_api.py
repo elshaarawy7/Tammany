@@ -25,7 +25,7 @@ from app.main import app  # noqa: E402
 from app.rag.chunker import MedicalDocument, chunk_medical_document, compute_sha256  # noqa: E402
 from app.rag.embeddings import EmbeddingProvider, GeminiEmbeddingProvider  # noqa: E402
 from app.rag.ingest import ensure_corpus_indexed, save_documents_jsonl  # noqa: E402
-from app.rag.llm import ChatTurn, LLMProvider, LLMResult  # noqa: E402
+from app.rag.llm import ChatTurn, GeminiLLMProvider, LLMProvider, LLMResult  # noqa: E402
 from app.rag.pipeline import MedicalRagPipeline  # noqa: E402
 from app.rag.vector_store import QdrantMedicalVectorStore  # noqa: E402
 from app.routers.chat import get_rag_pipeline  # noqa: E402
@@ -470,6 +470,74 @@ def test_gemini_embeddings_give_up_after_repeated_rate_limits(monkeypatch):
     with pytest.raises(ApiError) as exc:
         asyncio.run(provider.embed_texts(["a"]))
     assert exc.value.error_type == "EMBEDDING_ERROR"
+
+
+def _patch_gemini_chat_http(monkeypatch, response):
+    import httpx
+
+    import app.rag.llm as llm_module
+
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    return requests
+
+
+def test_gemini_chat_uses_v1beta_generate_content_endpoint(monkeypatch):
+    import httpx
+
+    requests = _patch_gemini_chat_http(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Hello"}]}}]},
+        ),
+    )
+    provider = GeminiLLMProvider(api_key="test-key", model="gemini-2.5-flash")
+
+    result = asyncio.run(provider.generate([ChatTurn(role="user", content="Hi")]))
+
+    assert result.text == "Hello"
+    assert requests[0].url.path == (
+        "/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    assert str(requests[0].url.params) == "key=test-key"
+
+
+def test_gemini_chat_surfaces_google_error_without_api_key(monkeypatch, caplog):
+    import httpx
+
+    requests = _patch_gemini_chat_http(
+        monkeypatch,
+        httpx.Response(
+            404,
+            json={
+                "error": {
+                    "message": "models/gemini-2.5-flash was not found; key=test-key",
+                    "status": "NOT_FOUND",
+                }
+            },
+        ),
+    )
+    provider = GeminiLLMProvider(api_key="test-key", model="gemini-2.5-flash")
+
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(provider.generate([ChatTurn(role="user", content="Hi")]))
+
+    assert requests[0].url.path.endswith(":generateContent")
+    assert "models/gemini-2.5-flash was not found" in exc.value.message
+    assert "test-key" not in exc.value.message
+    assert "test-key" not in caplog.text
+    assert "models/gemini-2.5-flash was not found" in caplog.text
 
 
 def test_ensure_corpus_indexed_retries_until_embedding_recovers(tmp_path):
