@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -18,6 +18,16 @@ LOCAL_DEV_ORIGINS = [
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", extra="ignore")
+
+    @field_validator("GEMINI_CHAT_MODEL", mode="before")
+    @classmethod
+    def normalize_gemini_chat_model(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            model = value.strip()
+            if model.casefold() == "gemini-3.8-flash":
+                return "gemini-2.5-flash"
+            return model
+        return value
 
     DATABASE_URL: str = "sqlite:///./medical_ai.db"
     JWT_SECRET_KEY: str = ""

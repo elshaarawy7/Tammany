@@ -1,5 +1,8 @@
 from abc import ABC, abstractmethod
+import asyncio
 from dataclasses import dataclass
+import logging
+import re
 import time
 from typing import Literal
 
@@ -7,6 +10,27 @@ import httpx
 
 from app.core.config import Settings, settings
 from app.core.error_handler import ApiError
+
+logger = logging.getLogger(__name__)
+
+
+def _gemini_error_detail(response: httpx.Response, api_key: str) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str):
+        return None
+
+    if api_key:
+        message = message.replace(api_key, "[REDACTED]")
+    message = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", message)
+    message = " ".join(message.split())[:500]
+    return message or None
 
 
 @dataclass(frozen=True)
@@ -201,6 +225,70 @@ class GeminiLLMProvider(LLMProvider):
         self.api_key = api_key
         self.model_name = model
         self.timeout = timeout
+        self._model_lock = asyncio.Lock()
+
+    @staticmethod
+    def _select_chat_model(models: object) -> str | None:
+        if not isinstance(models, list):
+            return None
+
+        candidates: list[tuple[bool, tuple[int, ...], str]] = []
+        excluded_markers = ("embedding", "image", "tts", "audio")
+        unstable_markers = ("preview", "experimental", "-exp", "-alpha", "-beta")
+        for model in models:
+            if not isinstance(model, dict):
+                continue
+            name = model.get("name")
+            methods = model.get("supportedGenerationMethods")
+            if not isinstance(name, str) or not isinstance(methods, list):
+                continue
+            model_id = name.removeprefix("models/")
+            lower_id = model_id.lower()
+            if (
+                "generateContent" not in methods
+                or not lower_id.startswith("gemini-")
+                or not re.search(r"(?:^|-)flash(?:-|$)", lower_id)
+                or any(marker in lower_id for marker in excluded_markers)
+            ):
+                continue
+
+            version = re.search(r"gemini-(\d+(?:\.\d+)*)", lower_id)
+            version_parts = tuple(int(part) for part in version.group(1).split(".")) if version else ()
+            stable = not any(marker in lower_id for marker in unstable_markers)
+            candidates.append((stable, version_parts, model_id))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda candidate: (candidate[0], candidate[1]), reverse=True)
+        return candidates[0][2]
+
+    async def _discover_chat_model(self, client: httpx.AsyncClient) -> str | None:
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        try:
+            response = await client.get(url, params={"key": self.api_key})
+        except httpx.HTTPError:
+            logger.warning("Gemini model discovery could not reach the API.")
+            return None
+
+        if response.status_code >= 400:
+            error_detail = _gemini_error_detail(response, self.api_key)
+            logger.warning(
+                "Gemini model discovery failed status=%d error=%s",
+                response.status_code,
+                error_detail or "no error message returned",
+            )
+            return None
+
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning("Gemini model discovery returned invalid JSON.")
+            return None
+
+        model = self._select_chat_model(data.get("models") if isinstance(data, dict) else None)
+        if not model:
+            logger.warning("Gemini model discovery found no available Flash chat model.")
+        return model
 
     async def generate(
         self,
@@ -230,7 +318,8 @@ class GeminiLLMProvider(LLMProvider):
         if system_parts:
             payload["system_instruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
+        initial_model = self.model_name
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{initial_model}:generateContent"
         response = None
         last_exc: Exception | None = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -241,6 +330,25 @@ class GeminiLLMProvider(LLMProvider):
                 except httpx.HTTPError as exc:
                     last_exc = exc
 
+            if response is not None and response.status_code == 404:
+                retry_model = None
+                async with self._model_lock:
+                    if self.model_name == initial_model:
+                        resolved_model = await self._discover_chat_model(client)
+                        if resolved_model:
+                            self.model_name = resolved_model
+                            retry_model = resolved_model
+                    else:
+                        retry_model = self.model_name
+
+                if retry_model:
+                    retry_url = f"https://generativelanguage.googleapis.com/v1beta/models/{retry_model}:generateContent"
+                    try:
+                        response = await client.post(retry_url, params={"key": self.api_key}, json=payload)
+                    except httpx.HTTPError as exc:
+                        response = None
+                        last_exc = exc
+
         if response is None:
             raise ApiError(
                 503,
@@ -250,10 +358,19 @@ class GeminiLLMProvider(LLMProvider):
             ) from last_exc
 
         if response.status_code >= 400:
+            error_detail = _gemini_error_detail(response, self.api_key)
+            logger.warning(
+                "Gemini API request failed status=%d error=%s",
+                response.status_code,
+                error_detail or "no error message returned",
+            )
+            message = f"Gemini API returned status {response.status_code}."
+            if error_detail:
+                message = f"{message} {error_detail}"
             raise ApiError(
                 502,
                 "AI_MODEL_ERROR",
-                f"Gemini API returned status {response.status_code}.",
+                message,
                 "Verify GEMINI_API_KEY and GEMINI_CHAT_MODEL.",
             )
 

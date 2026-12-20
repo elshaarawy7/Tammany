@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -24,7 +25,7 @@ from app.main import app  # noqa: E402
 from app.rag.chunker import MedicalDocument, chunk_medical_document, compute_sha256  # noqa: E402
 from app.rag.embeddings import EmbeddingProvider, GeminiEmbeddingProvider  # noqa: E402
 from app.rag.ingest import ensure_corpus_indexed, save_documents_jsonl  # noqa: E402
-from app.rag.llm import ChatTurn, LLMProvider, LLMResult  # noqa: E402
+from app.rag.llm import ChatTurn, GeminiLLMProvider, LLMProvider, LLMResult  # noqa: E402
 from app.rag.pipeline import MedicalRagPipeline  # noqa: E402
 from app.rag.vector_store import QdrantMedicalVectorStore  # noqa: E402
 from app.routers.chat import get_rag_pipeline  # noqa: E402
@@ -373,7 +374,13 @@ def test_ensure_corpus_indexed_never_raises(tmp_path):
         corpus = tmp_path / "docs.jsonl"
         _tiny_corpus(corpus)
         assert asyncio.run(
-            ensure_corpus_indexed(embedder=BrokenEmbedder(), vector_store=store, corpus_path=corpus)
+            ensure_corpus_indexed(
+                embedder=BrokenEmbedder(),
+                vector_store=store,
+                corpus_path=corpus,
+                max_rounds=2,
+                retry_delay_seconds=0,
+            )
         ) is None
     finally:
         store.close()
@@ -463,3 +470,195 @@ def test_gemini_embeddings_give_up_after_repeated_rate_limits(monkeypatch):
     with pytest.raises(ApiError) as exc:
         asyncio.run(provider.embed_texts(["a"]))
     assert exc.value.error_type == "EMBEDDING_ERROR"
+
+
+def _patch_gemini_chat_http(monkeypatch, response):
+    import httpx
+
+    import app.rag.llm as llm_module
+
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    return requests
+
+
+def test_gemini_chat_uses_v1beta_generate_content_endpoint(monkeypatch):
+    import httpx
+
+    requests = _patch_gemini_chat_http(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Hello"}]}}]},
+        ),
+    )
+    provider = GeminiLLMProvider(api_key="test-key", model="gemini-2.5-flash")
+
+    result = asyncio.run(provider.generate([ChatTurn(role="user", content="Hi")]))
+
+    assert result.text == "Hello"
+    assert requests[0].url.path == (
+        "/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    assert str(requests[0].url.params) == "key=test-key"
+
+
+def test_gemini_chat_discovers_caches_and_retries_with_available_flash_model(
+    monkeypatch, api_client
+):
+    import httpx
+
+    import app.rag.llm as llm_module
+
+    requests = []
+    responses = [
+        httpx.Response(404, json={"error": {"message": "model not found"}}),
+        httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-3.0-flash-preview",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.0-flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash-image",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash-embedding",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-3.0-flash",
+                        "supportedGenerationMethods": ["embedContent"],
+                    },
+                ]
+            },
+        ),
+        httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Recovered"}]}}]},
+        ),
+        httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Cached"}]}}]},
+        ),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return responses[len(requests) - 1]
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    provider = GeminiLLMProvider(api_key="test-key", model="gemini-2.5-flash-old")
+
+    first = asyncio.run(provider.generate([ChatTurn(role="user", content="Hi")]))
+    second = asyncio.run(provider.generate([ChatTurn(role="user", content="Again")]))
+
+    assert first.text == "Recovered"
+    assert second.text == "Cached"
+    assert provider.model_name == "gemini-2.5-flash"
+    assert requests[0].url.path.endswith("/gemini-2.5-flash-old:generateContent")
+    assert requests[1].url.path == "/v1beta/models"
+    assert str(requests[1].url.params) == "key=test-key"
+    assert requests[2].url.path.endswith("/gemini-2.5-flash:generateContent")
+    assert requests[3].url.path.endswith("/gemini-2.5-flash:generateContent")
+
+    client, pipeline, _ = api_client
+    pipeline.llm = provider
+    assert client.get("/api/v1/chat/status").json()["chatModel"] == "gemini-2.5-flash"
+
+
+def test_gemini_chat_surfaces_google_error_without_api_key(monkeypatch, caplog):
+    import httpx
+
+    requests = _patch_gemini_chat_http(
+        monkeypatch,
+        httpx.Response(
+            404,
+            json={
+                "error": {
+                    "message": "models/gemini-2.5-flash was not found; key=test-key",
+                    "status": "NOT_FOUND",
+                }
+            },
+        ),
+    )
+    provider = GeminiLLMProvider(api_key="test-key", model="gemini-2.5-flash")
+
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(provider.generate([ChatTurn(role="user", content="Hi")]))
+
+    assert requests[0].url.path.endswith(":generateContent")
+    assert "models/gemini-2.5-flash was not found" in exc.value.message
+    assert "test-key" not in exc.value.message
+    assert "test-key" not in caplog.text
+    assert "models/gemini-2.5-flash was not found" in caplog.text
+
+
+def test_ensure_corpus_indexed_retries_until_embedding_recovers(tmp_path):
+    corpus = tmp_path / "docs.jsonl"
+    _tiny_corpus(corpus)
+    store = QdrantMedicalVectorStore(collection_name="auto_ingest_retry", in_memory=True)
+    try:
+        class FlakyEmbedder(MockEmbedder):
+            calls = 0
+
+            async def embed_texts(self, texts):
+                FlakyEmbedder.calls += 1
+                if FlakyEmbedder.calls <= 2:
+                    raise RuntimeError("429 rate limited")
+                return await super().embed_texts(texts)
+
+        summary = asyncio.run(
+            ensure_corpus_indexed(
+                embedder=FlakyEmbedder(),
+                vector_store=store,
+                corpus_path=corpus,
+                max_rounds=5,
+                retry_delay_seconds=0,
+            )
+        )
+        assert summary is not None
+        assert store.count_chunks() > 0
+        assert FlakyEmbedder.calls >= 3
+    finally:
+        store.close()
+
+
+def test_priority_sources_are_indexed_first():
+    from app.rag.ingest import prioritise_documents
+
+    def doc(doc_id, org):
+        return MedicalDocument(
+            doc_id=doc_id, title=doc_id, url="https://x", source_org=org, language="en",
+            category="c", text="t", fetched_at="2026-01-01T00:00:00Z",
+            content_sha256=compute_sha256(doc_id),
+        )
+
+    ordered = prioritise_documents([doc("a", "NINDS"), doc("b", "NHS"), doc("c", "WHO"), doc("d", "CDC")])
+    assert [d.source_org for d in ordered] == ["WHO", "NHS", "CDC", "NINDS"]
