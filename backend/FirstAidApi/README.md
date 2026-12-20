@@ -4,10 +4,8 @@ ASP.NET Core (.NET 10) backend that returns nearby hospitals and clinics based o
 
 ## Live API
 
-Not deployed yet. The API currently runs locally:
-
-- Base URL: http://localhost:5295
-- API Docs (Scalar): http://localhost:5295/scalar/v1
+- Base URL: https://tammany-production-6d0541ee.up.railway.app
+- Swagger UI (Scalar): https://tammany-production-6d0541ee.up.railway.app/scalar/v1
 
 ## Requirements
 
