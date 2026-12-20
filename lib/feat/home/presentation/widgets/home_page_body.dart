@@ -27,7 +27,11 @@ class HomePageBody extends StatelessWidget {
         title: 'اسأل المساعد الطبي',
         icon: Icons.chat_bubble_outline_rounded,
         onTap: () {
-          onActionTap?.call(0);
+          if (onActionTap != null) {
+            onActionTap!(0);
+          } else {
+            context.push(HomeRouter.chatPage);
+          }
         },
       ),
       HomeActionItem(
