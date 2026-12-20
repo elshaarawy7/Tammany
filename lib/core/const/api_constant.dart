@@ -6,7 +6,8 @@ class ApiConstant {
 
   static const String regester = '/auth/register';
   static const String login = '/auth/login';
-  static const String authMe = '/auth/me';  
+  static const String authMe = '/auth/me'; 
+  static const String updateProfile ='/users/me' ;
 
   // health endpoints
   static const String health ='/health';

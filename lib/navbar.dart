@@ -1,7 +1,10 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tamenny/core/server/getit_server.dart';
 import 'package:tamenny/core/theme/app_color.dart';
 import 'package:tamenny/core/theme/app_fonts.dart';
 import 'package:tamenny/feat/home/presentation/widgets/home_page_body.dart';
+import 'package:tamenny/feat/profile/presentation/cubit/profile_cubit.dart';
 import 'package:tamenny/feat/profile/presentation/widgets/profile_page_body.dart';
 
 /// Main navigation shell with an animated bottom nav bar (Home & Profile).
@@ -45,9 +48,12 @@ class _AppNavBarState extends State<AppNavBar> {
     final pages = [
       widget.homeBody ?? const SafeArea(child: HomePageBody()),
       widget.profileBody ??
-          SafeArea(
-            child: ProfilePageBody(
-              onBackTap: () => _onTabSelected(0),
+          BlocProvider(
+            create: (_) => getIt<ProfileCubit>()..getProfile(),
+            child: SafeArea(
+              child: ProfilePageBody(
+                onBackTap: () => _onTabSelected(0),
+              ),
             ),
           ),
     ];

@@ -7,8 +7,8 @@ import 'package:tamenny/core/theme/app_fonts.dart';
 class ProfileHeader extends StatelessWidget {
   const ProfileHeader({
     super.key,
-    this.fullName = '[الاسم الكامل]',
-    this.email = 'name@email.com',
+    required this.fullName,
+    required this.email,
   });
 
   final String fullName;

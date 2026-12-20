@@ -3,18 +3,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tamenny/core/theme/app_color.dart';
 import 'package:tamenny/core/theme/app_fonts.dart';
 
-/// Card displaying account information rows (name, email, phone).
+/// Card displaying account information rows (name, email) and an edit button.
 class ProfileInfoCard extends StatelessWidget {
   const ProfileInfoCard({
     super.key,
-    this.fullName = '[الاسم الكامل]',
-    this.email = 'name@email.com',
-    this.phone = '01XXXXXXXXX',
+    required this.fullName,
+    required this.email,
+    this.onEditTap,
   });
 
   final String fullName;
   final String email;
-  final String phone;
+  final VoidCallback? onEditTap;
 
   @override
   Widget build(BuildContext context) {
@@ -44,22 +44,50 @@ class ProfileInfoCard extends StatelessWidget {
             ),
           ),
           const Gap(8),
-          _ProfileInfoRow(
-            label: 'الاسم',
-            value: fullName,
-          ),
+          _ProfileInfoRow(label: 'الاسم', value: fullName),
           const Divider(color: AppColors.divider, height: 1),
           _ProfileInfoRow(
             label: 'البريد الإلكتروني',
             value: email,
             isLtrValue: true,
           ),
-          const Divider(color: AppColors.divider, height: 1),
-          _ProfileInfoRow(
-            label: 'رقم الموبايل',
-            value: phone,
-            isLtrValue: true,
-          ),
+          if (onEditTap != null) ...[
+            const Divider(color: AppColors.divider, height: 1),
+            const Gap(16),
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: Material(
+                color: AppColors.primaryLight,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: const BorderSide(color: AppColors.primaryBorder),
+                ),
+                child: InkWell(
+                  onTap: onEditTap,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.edit_outlined,
+                        color: AppColors.primary,
+                        size: 18,
+                      ),
+                      const Gap(8),
+                      Text(
+                        'تحديث البيانات',
+                        style: AppFonts.cairoBold.copyWith(
+                          color: AppColors.primary,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
